@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from byom import cli, colab, config, llm_chat, tui
+from byom import cli, colab, config, dsh, llm_chat, opencode, tui
 from byom import mensagens as M
 
 runner = CliRunner()
@@ -297,7 +297,6 @@ def test_fluxo_simulado_completo_sem_chamadas_reais(monkeypatch, isolated_home):
     )
     monkeypatch.setattr(cli.colab, "stop", lambda name: None)
     monkeypatch.setattr(cli.colab, "is_allocated", lambda name, ep="": False)
-    monkeypatch.setattr(cli, "_sync_external_configs", lambda cfg, oc, dc: None)
     monkeypatch.setattr(cli, "_bootstrap_worker", lambda cfg, st, cl: None)
     monkeypatch.setattr(cli, "_start_daemon", lambda: 99999)
     # Daemon de mentira: o PID 99999 não existe, então a identidade é forjada.
@@ -415,11 +414,24 @@ def test_up_tui_nao_configura_harness_automaticamente(monkeypatch, isolated_home
     cfg.ssh_key_path.parent.mkdir(parents=True, exist_ok=True)
     cfg.ssh_key_path.write_text("PRIVATE", encoding="utf-8")
     config.save_config(cfg)
+    monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+
+    # OpenCode global em JSONC: se o up ainda sincronizasse, isto abortaria a
+    # sessão com "Could not configure OpenCode". O up (CLI ou TUI) não chama
+    # mais nenhum sync de harness.
+    pasta = isolated_home / ".config" / "opencode"
+    pasta.mkdir(parents=True, exist_ok=True)
+    jsonc = pasta / "opencode.jsonc"
+    original = '{\n  // comentário preservado\n  "model": "antigo/modelo"\n}\n'
+    jsonc.write_text(original, encoding="utf-8")
+    assert opencode.config_path() == jsonc
 
     def proibido_sync(*args, **kwargs):  # pragma: no cover
-        raise AssertionError("_executar_up na TUI não deve configurar harness automaticamente")
+        raise AssertionError("o up não deve chamar sync_config de OpenCode nem de dsh")
 
-    monkeypatch.setattr(cli, "_sync_external_configs", proibido_sync)
+    monkeypatch.setattr(opencode, "sync_config", proibido_sync)
+    monkeypatch.setattr(dsh, "sync_config", proibido_sync)
     monkeypatch.setattr(cli.colab, "orphan_assignments", lambda: [])
     monkeypatch.setattr(cli.colab, "unregistered_sessions", lambda known=None: [])
     monkeypatch.setattr(cli.colab, "new", lambda *a, **kw: None)
@@ -454,6 +466,7 @@ def test_up_tui_nao_configura_harness_automaticamente(monkeypatch, isolated_home
 
     assert tui._executar_up(rec, cli, tui.ler_estado_local()) == "menu"
     assert "Sessão iniciada e API pronta" in rec.export_text(clear=False)
+    assert jsonc.read_bytes() == original.encode("utf-8")
 
 
 def test_renderizar_instrucoes_harness_todos(isolated_home):

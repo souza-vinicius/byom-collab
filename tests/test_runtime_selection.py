@@ -59,23 +59,6 @@ def test_binarios_fixados_com_checksum_e_sem_latest():
         assert len(worker["binary_sha256"]) == 64
 
 
-@pytest.mark.parametrize(
-    "profile_id", ["qwen-image-2.1-q4km", "qwen3-tts-0.6b-customvoice"]
-)
-def test_up_de_runtime_de_midia_nao_sincroniza_harness(profile_id, monkeypatch):
-    cfg = config.Config()
-    config.apply_profile(cfg, profile_id)
-    chamadas: list[str] = []
-    monkeypatch.setattr(
-        cli.opencode, "sync_config", lambda *a, **k: chamadas.append("opencode")
-    )
-    monkeypatch.setattr(cli.dsh, "sync_config", lambda *a, **k: chamadas.append("dsh"))
-
-    cli._sync_external_configs(cfg, None, None)
-
-    assert chamadas == []
-
-
 def test_perfis_de_imagem_pinam_o_build_unsloth_cuda13():
     url = (
         "https://github.com/unslothai/stable-diffusion.cpp/releases/download/"

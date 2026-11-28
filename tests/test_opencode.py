@@ -5,9 +5,8 @@ import stat
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
-from byom import cli, config, opencode
+from byom import config, opencode
 
 
 @pytest.mark.parametrize(
@@ -154,31 +153,6 @@ def test_sync_fails_when_inline_opencode_config_can_override_file(tmp_path: Path
         opencode.sync_config(config.Config(), path)
 
     assert not path.exists()
-
-
-def test_up_does_not_allocate_gpu_if_opencode_sync_fails(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
-    cfg = config.Config()
-    config.apply_profile(cfg, "qwen3.8-27b-256k")
-    config.save_config(cfg)
-    allocated = False
-
-    def fail_sync(*args, **kwargs):
-        raise opencode.OpenCodeConfigError("invalid OpenCode config")
-
-    def track_allocation(*args, **kwargs):
-        nonlocal allocated
-        allocated = True
-
-    monkeypatch.setattr(cli.opencode, "sync_config", fail_sync)
-    monkeypatch.setattr(cli.colab, "new", track_allocation)
-    # Nunca consultar o Colab real: uma sessão ativa na conta quebraria o teste.
-    monkeypatch.setattr(cli.colab, "unregistered_sessions", lambda known=None: [])
-    result = CliRunner().invoke(cli.app, ["up", "--opencode-config", str(tmp_path / "bad.json")])
-
-    assert result.exit_code == 1
-    assert "before allocating the GPU" in result.output
-    assert allocated is False
 
 
 # -- 5.7: `.json` tem precedência e `.jsonc` vira erro explicativo ------------

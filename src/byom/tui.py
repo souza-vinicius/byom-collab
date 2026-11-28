@@ -441,10 +441,8 @@ def _comando_equivalente(acao_id: str, kwargs: dict[str, Any] | None = None) -> 
     aliases = {
         "profile_id": "profile",
         "gpu": "gpu",
-        "opencode_config": "opencode-config",
-        "dsh_config": "dsh-config",
     }
-    for chave in ("gpu", "profile_id", "opencode_config", "dsh_config"):
+    for chave in ("gpu", "profile_id"):
         if kwargs.get(chave) is not None:
             parts += ["--" + aliases[chave], str(kwargs[chave])]
     if kwargs.get("force"):
@@ -528,7 +526,7 @@ def _opcoes_up() -> dict[str, Any]:
     chave = "up_force" if state is not None else "up"
     if not _confirmar(chave, default=False):
         raise KeyboardInterrupt
-    return {"force": chave == "up_force", "opencode_config": None, "dsh_config": None}
+    return {"force": chave == "up_force"}
 
 
 def _mostrar_pre_acao(con: Console, acao_id: str) -> None:
@@ -1511,7 +1509,11 @@ def _mostrar_resultado(
         )
     con.print()
     if acao_id == "harness":
-        con.print("Dica na CLI: byom up (sincroniza OpenCode/dsh ao iniciar)", style="dim")
+        con.print(
+            "Dica na CLI: byom up não altera o harness; aplique as mudanças por aqui "
+            "e reinicie o agente",
+            style="dim",
+        )
     else:
         con.print(
             M.EQUIVALENTE_CLI.format(comando=_comando_equivalente(acao_id, kwargs_cli)),

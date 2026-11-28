@@ -418,20 +418,22 @@ Fontes consultadas em 2026-11-28 para o **Turbo Uncensored**: os cards
 
 | Agente | Configuração |
 | :--- | :--- |
-| OpenCode | Automática: `byom up` adiciona o provedor e define o modelo padrão |
-| dsh (DeepSeek harness) | Automática: `byom up` adiciona o provedor `byom` e define o modelo padrão |
+| OpenCode | Automática pela TUI: a tela **Configurar harness** adiciona o provedor e define o modelo padrão |
+| dsh (DeepSeek harness) | Automática pela TUI: a tela **Configurar harness** adiciona o provedor `byom` e define o modelo padrão |
 | Aider | `OPENAI_API_BASE=http://127.0.0.1:4000/v1` e `OPENAI_API_KEY=dummy` |
 | Cline | Provedor compatível com OpenAI usando URL base `http://127.0.0.1:4000/v1` |
 
-**OpenCode:** `byom up` mescla o provedor, o plugin de descoberta e os aliases
-32k/256k na configuração global (`$XDG_CONFIG_HOME/opencode` ou
-`~/.config/opencode`), preservando o restante. Use `--opencode-config <arquivo>`
-para indicar outro caminho e reinicie o OpenCode após as alterações. Arquivos
-JSONC (com comentários ou vírgulas finais) não são reescritos, fazendo o `up`
-abortar antes de alocar uma GPU.
+**OpenCode:** a tela **Configurar harness (OpenCode / dsh)** da TUI mescla o
+provedor, o plugin de descoberta e os aliases 32k/256k na configuração global
+(`$XDG_CONFIG_HOME/opencode` ou `~/.config/opencode`), preservando o restante.
+A variável `OPENCODE_CONFIG` aponta para outro caminho, e é preciso reiniciar o
+OpenCode após as alterações. Arquivos JSONC (com comentários ou vírgulas finais)
+não são reescritos: a tela exibe o bloco para inserção manual. O `byom up` não
+toca em nenhum arquivo de agente, então um `opencode.jsonc` nunca derruba a
+etapa `[2/5]`.
 
-**dsh:** se `~/.dsh/profiles/desktop/cordis.patch.yml` existir (ou
-`--dsh-config <arquivo>` for informado), `byom up` adiciona `providers.byom` à
+**dsh:** se `~/.dsh/profiles/desktop/cordis.patch.yml` existir, a tela
+**Configurar harness** adiciona `providers.byom` à
 entrada `llm-pi-ai` (compatível com OpenAI, `baseURL` apontando para o proxy
 local, o modelo com o `contextWindow` do perfil ativo e `apiKeyEnv: BYOM_API_KEY`
 caso ainda não haja uma chave definida) e define `agent-default-model` como
@@ -439,9 +441,9 @@ caso ainda não haja uma chave definida) e define `agent-default-model` como
 de chave de API, entradas e comentários permanecem intactos. Exporte qualquer
 valor, por exemplo `export BYOM_API_KEY=dummy` (o proxy não valida a chave),
 antes de iniciar o dsh. O arquivo é editado como texto; arquivos inválidos (não
-lista, indentados com tab ou com bloco `byom` fora do padrão) abortam o `up`
-antes de alocar uma GPU (mantendo o arquivo intocado). Reinicie o dsh após as
-alterações.
+lista, indentados com tab ou com bloco `byom` fora do padrão) fazem a tela
+reportar a falha sem tocar no arquivo (o `byom up` nem chega a olhar para ele).
+Reinicie o dsh após as alterações.
 
 **Não suportados:** Cursor (as requisições partem do backend do Cursor e não
 alcançam seu `localhost`) e Claude Code (usa a API Messages da Anthropic em
@@ -538,7 +540,7 @@ informa o encerramento da sessão alocada.
 | `Backend rejected accelerator` | Conta sem cota ou elegibilidade para a GPU solicitada (HTTP 400) | Escolha outra GPU em `config.toml` ou pela TUI (`Selecionar GPU`) e tente novamente |
 | `a porta 4000 do proxy já está em uso` / `a porta 4001 do túnel já está em uso` | Outro processo ocupa uma porta local necessária | Encerre esse processo ou rode `byom down` antes de alocar a GPU |
 | `Worker did not become ready within ... (last state: ...)` | Modelo não carregou, túnel caiu ou cota acabou | Use o último estado como pista, rode `byom status` e leia os logs da VM (ver `docs/troubleshooting.md`) |
-| `Harness config restored` | Uma falha de `up`/`down` devolveu o modelo padrão ao OpenCode/dsh | Nenhuma ação: o cliente volta a apontar para o modelo anterior |
+| `Harness config restored` | O `down` devolveu o modelo padrão ao OpenCode/dsh a partir do registro de harness | Nenhuma ação: o cliente volta a apontar para o modelo anterior |
 | `Unknown: could not confirm deallocation` | O Colab não confirmou o fim da VM | Confira no painel do Colab e rode `byom down` novamente; o estado local foi mantido |
 
 ## Problemas conhecidos

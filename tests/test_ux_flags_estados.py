@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -48,33 +47,21 @@ def test_chat_flag_model_chega_no_argv_do_llm(tmp_path, monkeypatch):
     assert chamadas == [[sys.executable, "-m", "llm", "chat", "-m", "outro"]]
 
 
-def test_up_encaminha_flags_de_config_externa(tmp_path, monkeypatch):
+def test_up_encaminha_flags_de_config_externa_nao_existem_mais(tmp_path, monkeypatch):
     config.save_config(config.Config())
-    recebido: list[tuple[bool, Path | None, Path | None]] = []
-    monkeypatch.setattr(
-        cli,
-        "_run_up",
-        lambda cfg, force, opencode_config, dsh_config: recebido.append(
-            (force, opencode_config, dsh_config)
-        ),
-    )
+    recebido: list[tuple[bool]] = []
+    monkeypatch.setattr(cli, "_run_up", lambda cfg, force: recebido.append((force,)))
 
-    res = runner.invoke(
-        cli.app,
-        [
-            "up",
-            "--force",
-            "--opencode-config",
-            str(tmp_path / "opencode.json"),
-            "--dsh-config",
-            str(tmp_path / "dsh.yml"),
-        ],
-    )
+    res = runner.invoke(cli.app, ["up", "--force"])
 
     assert res.exit_code == 0
-    assert recebido == [
-        (True, tmp_path / "opencode.json", tmp_path / "dsh.yml")
-    ]
+    assert recebido == [(True,)]
+    # As flags removidas não são mais aceitas: o harness saiu do fluxo do `up`.
+    for flag in ("--opencode-config", "--dsh-config"):
+        recusado = runner.invoke(cli.app, ["up", flag, str(tmp_path / "x")])
+        assert recusado.exit_code != 0
+        saida = (getattr(recusado, "stdout", "") or "") + (getattr(recusado, "stderr", "") or "")
+        assert "no such option" in saida.lower()
 
 
 def test_wait_ready_estado_ready_retorna_payload(monkeypatch):

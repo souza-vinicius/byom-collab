@@ -28,11 +28,9 @@ from . import (
     catalog,
     colab,
     config,
-    dsh,
     harness_state,
     llm_chat,
     mensagens,
-    opencode,
     remote,
     webui,
 )
@@ -645,7 +643,7 @@ def _check_proxy_port(cfg: config.Config) -> None:
 def _prepare_session(
     cfg: config.Config, existing: config.State | None, force: bool
 ) -> None:
-    """Resolve prior state before any external configuration is touched."""
+    """Resolve prior state before the GPU is allocated. `up` never touches agent configs."""
     if existing is not None and not force:
         _die(
             f"Session '{existing.session}' is already registered. Use `byom status` or `byom down`."
@@ -656,43 +654,6 @@ def _prepare_session(
     # Checked on both paths: a corrupted state file may leave a VM allocated
     # with no local record, and that VM keeps consuming compute units.
     _check_orphans()
-
-
-
-def _sync_external_configs(
-    cfg: config.Config, opencode_config: Path | None, dsh_config: Path | None
-) -> None:
-    """Merge agent configs before allocating the GPU.
-
-    Antes de sobrescrever, guarda em `harness_state.json` o modelo padrão que
-    cada harness tinha: é o que o `down` devolve depois. Runtimes de mídia
-    (imagem/TTS) não têm alias de chat e não devem tocar no harness.
-    """
-    if cfg.runtime in catalog.NON_CHAT_RUNTIMES:
-        _say(
-            f"OpenCode/dsh: runtime {cfg.runtime} não é de chat; "
-            "configuração de harness ignorada"
-        )
-        return
-    anteriores = harness_state.capture(opencode_config, dsh_config)
-    if anteriores:
-        harness_state.save(anteriores)
-    try:
-        opencode_result = opencode.sync_config(cfg, opencode_config)
-    except opencode.OpenCodeConfigError as exc:
-        _die(f"Could not configure OpenCode before allocating the GPU: {exc}")
-    _say(f"OpenCode config: {opencode_result.path}; default model: {opencode_result.model}")
-    if opencode_result.changed:
-        _say("Restart OpenCode to load the updated configuration")
-
-    if dsh_config is not None or dsh.is_installed():
-        try:
-            dsh_result = dsh.sync_config(cfg, dsh_config)
-        except dsh.DshConfigError as exc:
-            _die(f"Could not configure dsh before allocating the GPU: {exc}")
-        _say(f"dsh config: {dsh_result.path}; default model: {dsh_result.model}")
-        if dsh_result.changed:
-            _say("Restart dsh to load the updated configuration")
 
 
 def _create_colab_session(cfg: config.Config, name: str) -> None:
@@ -925,29 +886,18 @@ def _up_failure_action(exc: Exception) -> str:
     )
 
 
-def _run_up(
-    cfg: config.Config,
-    force: bool,
-    opencode_config: Path | None,
-    dsh_config: Path | None,
-) -> None:
+def _run_up(cfg: config.Config, force: bool) -> None:
     """Run the `up` transaction under the exclusive allocation lock."""
     try:
         with config.up_lock():
-            _run_up_transaction(cfg, force, opencode_config, dsh_config)
+            _run_up_transaction(cfg, force)
     except config.ConfigError as exc:
         # O lock é adquirido antes de qualquer efeito colateral: a recusa não
         # aloca GPU e não toca no state.json da outra execução.
         _die(str(exc))
 
 
-def _run_up_transaction(
-    cfg: config.Config,
-    force: bool,
-    opencode_config: Path | None,
-    dsh_config: Path | None,
-) -> None:
-    synced = False
+def _run_up_transaction(cfg: config.Config, force: bool) -> None:
     _say("[1/5] Checking local configuration and GPU/model compatibility")
     try:
         existing = config.load_state()
@@ -973,10 +923,8 @@ def _run_up_transaction(
             "Move or delete it and run `byom init` to create a new one."
         )
 
-    _say("[2/5] Preparing the session and harness configuration")
+    _say("[2/5] Preparing the session")
     _prepare_session(cfg, existing, force)
-    synced = True
-    _sync_external_configs(cfg, opencode_config, dsh_config)
 
     _say("[3/5] Allocating a Colab runtime")
     name = _new_session_name()
@@ -1019,12 +967,9 @@ def _run_up_transaction(
             # segurando a porta do proxy e o próximo `up` espera em vão.
             if state is not None:
                 _terminate_local(state)
-            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
         else:
             config.clear_state()
-            stopped = False
-        if synced and not stopped:
-            _restore_harness(_say)
         raise
     except UP_FAILURE_TYPES as exc:
         _say(f"Failed: {exc}")
@@ -1037,12 +982,9 @@ def _run_up_transaction(
             # may be unreadable by the time the failure unwinds.
             if state is not None:
                 _terminate_local(state)
-            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
         else:
             config.clear_state()
-            stopped = False
-        if synced and not stopped:
-            _restore_harness(_say)
         raise typer.Exit(1) from exc
     finally:
         client.stop()
@@ -1079,28 +1021,10 @@ def up(
             ),
         ),
     ] = False,
-    opencode_config: Annotated[
-        Path | None,
-        typer.Option(
-            "--opencode-config",
-            help=(
-                "Arquivo global do OpenCode (padrão: XDG_CONFIG_HOME/opencode). "
-                "Ex.: `--opencode-config ~/.config/opencode/opencode.json`."
-            ),
-        ),
-    ] = None,
-    dsh_config: Annotated[
-        Path | None,
-        typer.Option(
-            "--dsh-config",
-            help="Patch do perfil dsh (padrão: ~/.dsh/profiles/desktop/cordis.patch.yml, "
-            "só é tocado se existir). Ex.: `--dsh-config ./meu.patch.yml`.",
-        ),
-    ] = None,
 ) -> None:
     """Create the session, start the worker, and publish the local endpoint."""
     cfg = _load_config_or_die()
-    _run_up(cfg, force, opencode_config, dsh_config)
+    _run_up(cfg, force)
 
 
 # ---------------------------------------------------------------------------
