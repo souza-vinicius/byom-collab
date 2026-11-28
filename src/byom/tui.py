@@ -30,7 +30,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
-from . import catalog, colab, config, dsh, llm_chat, opencode
+from . import catalog, colab, config, dsh, harness_state, llm_chat, opencode
 from . import mensagens as M
 
 # ---------------------------------------------------------------------------
@@ -2122,7 +2122,17 @@ def renderizar_instrucoes_harness(
 
 
 def _aplicar_harness_automatico(con: Console, harness_id: str, cfg: config.Config) -> bool:
-    """Configura automaticamente OpenCode ou dsh para usar o endpoint do Colab."""
+    """Configura automaticamente OpenCode ou dsh para usar o endpoint do Colab.
+
+    Grava antes o padrão anterior em `harness_state.json` (mesmo contrato do
+    sync que o `up` fazia): é isso que o `down` devolve depois.
+    """
+    anteriores = harness_state.capture(None, None)
+    if anteriores:
+        registro = harness_state.load() or {}
+        for chave, valor in anteriores.items():
+            registro.setdefault(chave, valor)
+        harness_state.save(registro)
     if harness_id == "opencode":
         try:
             res = opencode.sync_config(cfg)

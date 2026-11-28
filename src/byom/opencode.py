@@ -36,8 +36,9 @@ class SyncResult:
 #: comentários: recusar é a opção conservadora.
 JSONC_MESSAGE = (
     "o byom não reescreve {path}: arquivo JSONC (comentários/vírgulas finais) "
-    "perderia comentários. Use um caminho .json — por exemplo "
-    "`byom up --opencode-config <dir>/opencode.json` ou a variável OPENCODE_CONFIG"
+    "perderia comentários. Use um caminho .json — aponte a variável "
+    "OPENCODE_CONFIG para um .json, ou aplique manualmente o bloco JSON "
+    "exibido na tela Harness da TUI"
 )
 
 

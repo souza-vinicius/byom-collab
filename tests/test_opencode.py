@@ -177,7 +177,7 @@ def test_apenas_jsonc_recusa_com_caminho_e_como_apontar_outro(isolated_home):
 
     mensagem = str(excinfo.value)
     assert str(jsonc) in mensagem
-    assert "--opencode-config" in mensagem and "OPENCODE_CONFIG" in mensagem
+    assert "OPENCODE_CONFIG" in mensagem and "--opencode-config" not in mensagem
     assert jsonc.read_text(encoding="utf-8") == original
 
 

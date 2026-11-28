@@ -1308,7 +1308,8 @@ def _restore_harness(say: Callable[[str], None]) -> None:
     if not restaurados and not falha:
         say(
             "Warning: nothing recorded to restore; the harness default may still point "
-            "to this byom endpoint (run `byom up` then `byom down`, or fix it by hand)"
+            "to this byom endpoint (apply the harness from the TUI Harness screen, which "
+            "records the previous defaults, or fix it by hand)"
         )
 
 

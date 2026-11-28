@@ -69,7 +69,7 @@ Regras de ouro: zero regressões; escopo controlado (ideias novas só no BACKLOG
 
 ## Resumo Executivo
 
-Auditoria concluída em 6 ciclos de execução (limite de segurança 25). Nenhum comando, flag, argumento, fluxo do Colab ou interação de chat existente foi removido: `init`, `profiles`, `gpus`, `models`, `configure`, `up` (`--force`, `--opencode-config`, `--dsh-config`), `status`, `down`, `setup` (`--url`, `--model`, `--model-id`, `--api-key`), `chat` (`--system/-s`, `--no-history/--no-log/-n`, `--continue/-c`, `--model/-m`), `uninstall` (`--yes/-y`), `--tui`/`--no-tui` e o daemon oculto seguem disponíveis. Snapshots da CLI continuam verdes.
+Auditoria concluída em 6 ciclos de execução (limite de segurança 25). Nenhum comando, flag, argumento, fluxo do Colab ou interação de chat existente foi removido: `init`, `profiles`, `gpus`, `models`, `configure`, `up` (`--force`, `--opencode-config`, `--dsh-config`), `status`, `down`, `setup` (`--url`, `--model`, `--model-id`, `--api-key`), `chat` (`--system/-s`, `--no-history/--no-log/-n`, `--continue/-c`, `--model/-m`), `uninstall` (`--yes/-y`), `--tui`/`--no-tui` e o daemon oculto seguem disponíveis. Snapshots da CLI continuam verdes. **Nota (2026-11-28, PR #25):** `up` perdeu `--opencode-config`/`--dsh-config` e a etapa de sync de harness por decisão de produto (JSONC fatal em `[2/5]`); a configuração continua pela tela Harness da TUI.
 
 **Fase 1.** Baseline medido (583 testes, ruff/probe/OKF limpos) e mapa completo dos fluxos; três auditorias read-only consolidaram os gargalos em `AGENT_PROGRESS.md`.
 

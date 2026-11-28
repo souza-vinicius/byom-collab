@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from byom import cli, colab, config, dsh, llm_chat, opencode, tui
+from byom import cli, colab, config, dsh, harness_state, llm_chat, opencode, tui
 from byom import mensagens as M
 
 runner = CliRunner()
@@ -487,18 +487,31 @@ def test_aplicar_harness_automatico_opencode_e_dsh(isolated_home):
     cfg = config.Config()
     config.apply_profile(cfg, "inkling-2-mini-q4-gguf")
 
+    pasta_oc = isolated_home / ".config" / "opencode"
+    pasta_oc.mkdir(parents=True)
+    (pasta_oc / "opencode.json").write_text(
+        '{"model": "outro/modelo", "mcp": {}}', encoding="utf-8"
+    )
+
     rec_ok = tui.criar_console(width=100, height=30, record=True)
     assert tui._aplicar_harness_automatico(rec_ok, "opencode", cfg) is True
     assert "OpenCode configurado para a API do Colab" in rec_ok.export_text(clear=False)
-    assert (isolated_home / ".config" / "opencode" / "opencode.json").is_file()
+    assert (pasta_oc / "opencode.json").is_file()
+
+    # O registro guarda o padrão ANTERIOR para o `down` devolver; aplicar de
+    # novo não pode substituí-lo pelo valor byom já gravado no arquivo.
+    registro = harness_state.load()
+    assert registro is not None and registro["opencode"]["model"] == "outro/modelo"
+    assert tui._aplicar_harness_automatico(rec_ok, "opencode", cfg) is True
+    assert harness_state.load()["opencode"]["model"] == "outro/modelo"
 
     assert tui._aplicar_harness_automatico(rec_ok, "dsh", cfg) is True
     assert (isolated_home / ".dsh" / "profiles" / "desktop" / "cordis.patch.yml").is_file()
 
     # Só existe opencode.jsonc (com comentários): não sobrescreve e orienta o
     # caminho .json em vez de apagar comentários.
-    (isolated_home / ".config" / "opencode" / "opencode.json").unlink()
-    jsonc = isolated_home / ".config" / "opencode" / "opencode.jsonc"
+    (pasta_oc / "opencode.json").unlink()
+    jsonc = pasta_oc / "opencode.jsonc"
     jsonc.write_text('{\n  // comentário\n  "mcp": {}\n}\n', encoding="utf-8")
     rec_err = tui.criar_console(width=100, height=30, record=True)
     assert tui._aplicar_harness_automatico(rec_err, "opencode", cfg) is False
