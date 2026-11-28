@@ -325,3 +325,207 @@ def test_status_tui_exibe_modelo_api_byom_e_open_webui(monkeypatch):
     assert "http://127.0.0.1:4000/v1" in saida
     assert "Open WebUI" in saida
     assert "http://127.0.0.1:8080" in saida
+
+
+def test_stop_allocation_limpa_state_quando_colab_stop_falha_mas_sessao_sumiu(monkeypatch):
+    config.save_state(
+        config.State(
+            session="byom-48aaecf1",
+            endpoint="gpu-l4-s-dead",
+            nonce="n" * 32,
+            created_at="2026-11-28T16:30:00+00:00",
+        )
+    )
+    forgotten: list[str] = []
+    restored: list[str] = []
+    seen_endpoints: list[str] = []
+
+    monkeypatch.setattr(
+        colab,
+        "stop",
+        lambda name: (_ for _ in ()).throw(colab.ColabCliError("404 Not Found")),
+    )
+
+    def _is_allocated(name: str, endpoint: str = "") -> bool:
+        seen_endpoints.append(endpoint)
+        return False
+
+    monkeypatch.setattr(colab, "is_allocated", _is_allocated)
+    monkeypatch.setattr(remote, "forget_session_host_key", lambda name: forgotten.append(name))
+    monkeypatch.setattr(
+        cli.harness_state,
+        "restore",
+        lambda: (restored.append("OpenCode") or ["OpenCode"], None),
+    )
+
+    ok = cli._stop_allocation("byom-48aaecf1")
+
+    assert ok is True
+    assert seen_endpoints == ["gpu-l4-s-dead"]
+    assert config.load_state() is None
+    assert forgotten == ["byom-48aaecf1"]
+    assert restored == ["OpenCode"]
+
+
+def test_stop_allocation_mantem_state_quando_colab_stop_falha_e_sessao_segue_viva(monkeypatch):
+    config.save_state(
+        config.State(
+            session="byom-viva",
+            endpoint="gpu-l4-s-live",
+            nonce="n" * 32,
+            created_at="2026-11-28T16:30:00+00:00",
+        )
+    )
+    monkeypatch.setattr(
+        colab,
+        "stop",
+        lambda name: (_ for _ in ()).throw(colab.ColabCliError("timed out")),
+    )
+    monkeypatch.setattr(colab, "is_allocated", lambda name, endpoint="": True)
+
+    ok = cli._stop_allocation("byom-viva", endpoint="gpu-l4-s-live")
+
+    assert ok is False
+    assert config.load_state() is not None
+
+
+def test_colab_is_allocated_consulta_sessions_uma_unica_vez(monkeypatch):
+    calls = 0
+
+    def fake_sessions():
+        nonlocal calls
+        calls += 1
+        return [
+            colab.SessionLine(
+                name="byom-1",
+                endpoint="gpu-l4-s-1",
+                hardware="L4",
+                shape="STANDARD",
+                variant="GPU",
+            )
+        ]
+
+    monkeypatch.setattr(colab, "sessions", fake_sessions)
+
+    assert colab.is_allocated("byom-9", endpoint="gpu-l4-s-9") is False
+    assert calls == 1
+    assert colab.is_allocated("byom-1", endpoint="gpu-l4-s-other") is True
+    assert calls == 2
+
+
+def test_wait_ready_aborta_rapido_quando_worker_reporta_vllm_down(monkeypatch):
+    monkeypatch.setattr(cli, "READY_POLL_S", 0)
+    monkeypatch.setattr(
+        cli,
+        "_daemon_status",
+        lambda cfg, expected_session=None: {
+            "tunnel": {"state": "connected", "last_error": None},
+            "watchdog": {"state": "healthy", "last_error": None},
+            "worker": {
+                "state": "unavailable",
+                "vllm_down": True,
+                "error": "vLLM unavailable: Runtime llama-cpp exited during startup: OOM",
+            },
+        },
+    )
+
+    with pytest.raises(TimeoutError, match="OOM"):
+        cli._wait_ready(config.Config(), timeout_s=1800)
+
+
+def test_bootstrap_worker_reconecta_apos_queda_ssh_transitoria(monkeypatch):
+    cfg = config.Config()
+    state = config.State(
+        session="byom-retry",
+        endpoint="m-s-retry",
+        nonce="n" * 32,
+        created_at="2026-11-28T16:30:00+00:00",
+    )
+    events: list[str] = []
+    run_calls = 0
+
+    class RetryingRemote:
+        def gpu_name(self) -> str:
+            return "NVIDIA L4"
+
+        def upload(self, local_path, remote_path: str) -> None:
+            events.append(f"upload:{remote_path}")
+
+        def alive(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            events.append("stop")
+
+        def start(self) -> None:
+            events.append("start")
+
+        def run(self, command: str, *, timeout: float = 120.0, check: bool = True):
+            nonlocal run_calls
+            if command.startswith("test -f"):
+                events.append("check-tarball")
+                return remote.RemoteResult(returncode=0, output="")
+            run_calls += 1
+            if run_calls == 1:
+                raise remote.RemoteError("Remote command failed (exit code 255): Broken pipe")
+            events.append("bootstrap-ok")
+            return remote.RemoteResult(returncode=0, output="ready")
+
+    cli._bootstrap_worker(cfg, state, RetryingRemote())  # type: ignore[arg-type]
+
+    assert run_calls == 2
+    assert events == [
+        "upload:/content/byom-worker.tar.gz",
+        "stop",
+        "start",
+        "check-tarball",
+        "bootstrap-ok",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("worker_payload", "trecho_esperado"),
+    [
+        (
+            {"state": "initializing"},
+            "Model is not ready yet",
+        ),
+        (
+            {"state": "unavailable", "error": "vLLM unavailable: OOM"},
+            "vLLM unavailable: OOM",
+        ),
+    ],
+)
+def test_chat_tui_recusa_abrir_quando_worker_ainda_inicializando_ou_indisponivel(
+    monkeypatch, tmp_path, worker_payload, trecho_esperado
+):
+    monkeypatch.setenv("BYOM_HOME", str(tmp_path / "byom-chat-guard"))
+    config.save_config(config.Config())
+    config.save_state(
+        config.State(
+            session="byom-48777b53",
+            endpoint="e",
+            nonce="n" * 32,
+            created_at="2026-11-28T17:00:00+00:00",
+        )
+    )
+    monkeypatch.setattr(
+        cli,
+        "_daemon_status",
+        lambda cfg, expected_session=None: {
+            "worker": worker_payload,
+            "tunnel": {"state": "connected", "last_error": None},
+        },
+    )
+    monkeypatch.setattr(
+        tui.llm_chat,
+        "run_chat",
+        lambda **kw: (_ for _ in ()).throw(AssertionError("should not launch llm chat")),
+    )
+    monkeypatch.setattr(tui, "_perguntar_proximo_passo", lambda *a, **k: "menu")
+    con = tui.Console(width=100, record=True, force_terminal=False)
+
+    destino = tui._executar_chat(con, cli, tui.ler_estado_local())
+
+    assert destino == "menu"
+    assert trecho_esperado in " ".join(con.export_text().replace("│", " ").split())
