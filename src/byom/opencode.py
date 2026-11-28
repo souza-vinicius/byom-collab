@@ -93,7 +93,8 @@ def sync_config(cfg: config.Config, explicit_path: Path | None = None) -> SyncRe
     if os.environ.get("OPENCODE_CONFIG_CONTENT"):
         raise OpenCodeConfigError(
             "OPENCODE_CONFIG_CONTENT is set and may override the global config; "
-            "unset it or use a config without this override before running `byom up`"
+            "unset it or use a config without this override before applying the "
+            "harness from the TUI screen"
         )
 
     path = resolve_config_path(explicit_path)
