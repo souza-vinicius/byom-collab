@@ -4,7 +4,7 @@ title: Worker Runtime, Binaries and CUDA Libraries
 description: How the Colab worker goes from an uploaded bundle to a serving runtime: bootstrap steps, pinned binaries, CUDA 12 library resolution, and the gateway that owns readiness on the session's vllm_port.
 tags: [worker, bootstrap, cuda, llama-cpp, gateway, tmux, readiness]
 status: stable
-generated: { by: hermes/deepseek-v4.1-flash, at: 2026-11-28T20:12:00Z }
+generated: { by: hermes/deepseek-v4.1-flash, at: 2026-11-28T20:47:00Z }
 sources:
   - id: bootstrap
     resource: /worker/bootstrap.sh
@@ -118,7 +118,12 @@ look like a generic `server exited unexpectedly`.
 runtime, which also listens on loopback only. It:
 
 - forwards `POST /v1/chat/completions`, `GET /v1/models` and the image routes,
-- polls `GET /v1/models` every 2 s to set `model_ready`, and verifies
+  folding `delta.reasoning_content` SSE chunks into `<think>...</think>` inside
+  `delta.content` (`_ReasoningStreamBridge`) so `llm chat` displays thinking traces
+  instead of hanging silently while reasoning tokens stream,
+- polls `GET /v1/models` every 2 s, runs a short multi-token warmup request on
+  `llama-cpp` before setting `model_ready = True` so multi-token PTX prompt kernels
+  compile during `[5/5]` rather than stalling the user's first prompt, and verifies
   `vllm_pid_file` liveness (`_check_runtime_alive`) when unready so a crashed
   runtime marks `vllm_down: true` with the tail of `/content/byom/logs/<runtime>.log`,
 - keeps the idle clock, cancels jobs past `max_job_min`, and stops the runtime

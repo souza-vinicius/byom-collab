@@ -242,6 +242,7 @@ class Gateway:
     _last_watchdog_poll: float = field(default_factory=time.monotonic)
     _idle_since: float = field(default_factory=time.monotonic)
     _vllm_down: bool = False
+    _warmup_done: bool = False
     _client: httpx.AsyncClient | None = None
     _unassign_task: asyncio.Task[Any] | None = None
 
@@ -374,6 +375,46 @@ class Gateway:
             return False, f"Runtime {self.cfg.runtime} (pid {pid}) exited during startup: {tail}"
 
     # -- readiness and supervision ----------------------------------------
+    async def _warmup_llama_cpp(self) -> bool:
+        """Run a short multi-token request so T4/A100 PTX JIT finishes before `ready`.
+
+        llama-server's own startup warmup evaluates only 1 token (compiling MMVQ),
+        which leaves multi-token prompt kernels (`mul_mat_q_few` / `mul_mat_q`)
+        uncompiled until the user's first message arrives (~4-5 min stall on T4).
+        Only runs when `vllm_pid_file` exists so unit tests without a spawned
+        runtime do not issue extra inference requests.
+        """
+        if self.cfg.runtime != "llama-cpp" or self._warmup_done:
+            return True
+        if not Path(self.cfg.vllm_pid_file).is_file():
+            return True
+        log.info("Running multi-token CUDA warmup for llama-cpp before marking model ready")
+        warmup_body = {
+            "model": self.cfg.served_model_name or self.cfg.model or "default",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "Warmup prompt for multi-token CUDA kernel compilation: "
+                        "one two three four five."
+                    ),
+                }
+            ],
+            "max_tokens": 1,
+            "stream": False,
+        }
+        try:
+            response = await self.client().post("/v1/chat/completions", json=warmup_body)
+        except Exception as exc:
+            log.warning("llama-cpp multi-token warmup failed: %s", exc)
+            return False
+        if response.status_code != 200:
+            log.warning("llama-cpp multi-token warmup returned HTTP %s", response.status_code)
+            return False
+        self._warmup_done = True
+        log.info("llama-cpp multi-token warmup completed")
+        return True
+
     async def poll_readiness(self) -> bool:
         path = "/v1/audio/voices" if self.cfg.runtime == "tts" else "/v1/models"
         try:
@@ -384,10 +425,13 @@ class Gateway:
             log.warning("vLLM readiness poll failed: %s", exc)
             ready = False
         if ready and not self._model_ready:
-            self._model_ready = True
-            self._idle_since = time.monotonic()
-            log.info("Model ready")
-        elif not ready:
+            if not await self._warmup_llama_cpp():
+                ready = False
+            else:
+                self._model_ready = True
+                self._idle_since = time.monotonic()
+                log.info("Model ready")
+        if not ready:
             if self._model_ready:
                 self._model_ready = False
                 log.warning("Model readiness lost")
@@ -957,6 +1001,88 @@ def _safe_json(response: httpx.Response) -> Any:
         return {"error": {"message": response.text[:2000]}}
 
 
+class _ReasoningStreamBridge:
+    """Fold `delta.reasoning_content` into `<think>...</think>` inside `delta.content`.
+
+    OpenAI chat clients like `llm` only display `delta.content`, leaving the
+    user staring at a blank terminal while reasoning models stream hundreds of
+    `delta.reasoning_content` tokens.
+    """
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._in_reasoning = False
+
+    def feed(self, chunk: bytes) -> bytes:
+        self._buf.extend(chunk)
+        out = bytearray()
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl < 0:
+                break
+            line = bytes(self._buf[: nl + 1])
+            del self._buf[: nl + 1]
+            out.extend(self._transform_line(line))
+        return bytes(out)
+
+    def flush(self) -> bytes:
+        if not self._buf:
+            return b""
+        tail = bytes(self._buf)
+        self._buf.clear()
+        return self._transform_line(tail)
+
+    def _transform_line(self, line: bytes) -> bytes:
+        if not line.startswith(b"data:"):
+            return line
+        if not self._in_reasoning and b"reasoning_content" not in line:
+            return line
+        ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
+        raw_body = line[5 : len(line) - len(ending)].strip()
+        if not raw_body or raw_body == b"[DONE]":
+            return line
+        try:
+            payload = json.loads(raw_body)
+        except (ValueError, UnicodeDecodeError):
+            return line
+        if not isinstance(payload, dict):
+            return line
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return line
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            return line
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            return line
+
+        rc = delta.pop("reasoning_content", None)
+        content = delta.get("content")
+        finished = choice.get("finish_reason") is not None
+        modified = False
+
+        if isinstance(rc, str) and rc and (content is None or content == ""):
+            prefix = "<think>\n" if not self._in_reasoning else ""
+            self._in_reasoning = not finished
+            suffix = "\n</think>" if finished else ""
+            delta["content"] = f"{prefix}{rc}{suffix}"
+            modified = True
+        elif self._in_reasoning:
+            if isinstance(content, str) and content:
+                self._in_reasoning = False
+                delta["content"] = f"\n</think>\n\n{content}"
+                modified = True
+            elif finished:
+                self._in_reasoning = False
+                delta["content"] = "\n</think>"
+                modified = True
+
+        if not modified:
+            return line
+        return b"data: " + json.dumps(payload, separators=(",", ":")).encode("utf-8") + ending
+
+
 async def _forward_stream(gateway: Gateway, path: str, body: bytes, job: Job) -> Any:
     """Forward the vLLM response event by event, without buffering.
 
@@ -988,6 +1114,7 @@ async def _forward_stream(gateway: Gateway, path: str, body: bytes, job: Job) ->
         return JSONResponse(status_code=response.status_code, content=content)
 
     media_type = response.headers.get("content-type", "text/event-stream")
+    bridge = _ReasoningStreamBridge() if path == "/v1/chat/completions" else None
 
     async def stream() -> AsyncIterator[bytes]:
         # Closing the stream on any exit (end, error, or cancellation from
@@ -995,7 +1122,16 @@ async def _forward_stream(gateway: Gateway, path: str, body: bytes, job: Job) ->
         # returning the worker to the idle clock.
         try:
             async for chunk in response.aiter_raw():
-                yield chunk
+                if bridge is not None:
+                    out = bridge.feed(chunk)
+                    if out:
+                        yield out
+                else:
+                    yield chunk
+            if bridge is not None:
+                tail = bridge.flush()
+                if tail:
+                    yield tail
         finally:
             await response.aclose()
             await gateway.end_job(job)

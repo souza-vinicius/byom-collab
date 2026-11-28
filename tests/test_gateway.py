@@ -919,3 +919,95 @@ async def test_poll_readiness_detecta_morte_do_processo_runtime(
     assert payload["vllm_down"] is True
     assert "cudaMalloc failed: out of memory" in payload["shutdown_reason"]
     assert "llama-cpp" in payload["shutdown_reason"]
+
+
+async def test_poll_readiness_executa_warmup_multitoken_no_llama_cpp_antes_de_ficar_ready(
+    gateway_module, shutdowns, tmp_path
+):
+    import os
+
+    pid_file = tmp_path / "vllm.pid"
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    seen_warmup: list[dict] = []
+
+    class WarmupVLLM(FakeVLLM):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/chat/completions":
+                payload = json.loads(request.content or b"{}")
+                seen_warmup.append(payload)
+                return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+            return super().handler(request)
+
+    fake = WarmupVLLM()
+    _app, gateway = build_app(
+        gateway_module,
+        fake,
+        shutdowns,
+        runtime="llama-cpp",
+        served_model_name="inkling-2-mini",
+        vllm_pid_file=str(pid_file),
+    )
+
+    ready = await gateway.poll_readiness()
+
+    assert ready is True
+    assert gateway.model_ready is True
+    assert gateway._warmup_done is True
+    assert len(seen_warmup) == 1
+    assert seen_warmup[0]["max_tokens"] == 1
+    assert seen_warmup[0]["stream"] is False
+    assert seen_warmup[0]["model"] == "inkling-2-mini"
+
+
+async def test_gateway_converte_reasoning_content_em_bloco_think_no_stream(
+    gateway_module, shutdowns
+):
+    class ReasoningStreamVLLM(FakeVLLM):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path != "/v1/chat/completions":
+                return super().handler(request)
+
+            async def body():
+                yield (
+                    b'data: {"choices":[{"index":0,"delta":'
+                    b'{"role":"assistant","reasoning_content":"passo 1"}}]}\n\n'
+                )
+                yield (
+                    b'data: {"choices":[{"index":0,"delta":'
+                    b'{"reasoning_content":" e 2"}}]}\n\n'
+                )
+                yield (
+                    b'data: {"choices":[{"index":0,"delta":'
+                    b'{"content":"Oi!"}}]}\n\n'
+                )
+                yield b"data: [DONE]\n\n"
+
+            return httpx.Response(
+                200, content=body(), headers={"content-type": "text/event-stream"}
+            )
+
+    fake = ReasoningStreamVLLM()
+    app, gateway = build_app(gateway_module, fake, shutdowns)
+
+    async with (
+        with_loops(gateway),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 123)),
+            base_url="http://gateway",
+        ) as client,
+    ):
+        assert await wait_for(lambda: gateway.model_ready)
+        resp = await client.post(
+            "/v1/chat/completions",
+            json={"model": "m", "messages": [{"role": "user", "content": "oi"}], "stream": True},
+        )
+        assert resp.status_code == 200
+        text = resp.text
+
+    deltas: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("data: ") and line != "data: [DONE]":
+            chunk = json.loads(line[6:])
+            deltas.append(chunk["choices"][0]["delta"].get("content", ""))
+
+    assert deltas == ["<think>\npasso 1", " e 2", "\n</think>\n\nOi!"]
