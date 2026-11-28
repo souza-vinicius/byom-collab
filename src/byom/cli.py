@@ -527,6 +527,17 @@ def _wait_ready(
             ):
                 raise TimeoutError(f"worker indisponível: {motivo}")
             current = f"{worker.get('state')}: {worker.get('error') or 'waiting'}"
+            if worker.get("warming_up"):
+                # O gateway está aquecendo os kernels de prompt multi-token
+                # (JIT PTX): `[5/5]` pode ficar vários minutos sem outra
+                # mudança visível; dizer o que está acontecendo evita o Ctrl+C
+                # que deixa o túnel e a VM órfãos.
+                current = (
+                    "compilando kernels CUDA do prompt "
+                    "(primeira carga na T4 pode levar minutos)"
+                )
+            elif worker.get("warmup_error"):
+                current = f"initializing: warmup do runtime falhou ({worker['warmup_error']})"
             if current != last:
                 _say(f"  Worker {current}")
                 last = current
@@ -589,20 +600,44 @@ def _port_free(port: int) -> bool:
     return True
 
 
+#: Tolerância para a porta liberar depois de varrer mestres órfãos (0,2 s por
+#: tentativa; em testes o `time.sleep` é substituído, o laço fica determinístico).
+PORT_REAP_GRACE_POLLS = 15
+PORT_REAP_POLL_S = 0.2
+
+
 def _check_proxy_port(cfg: config.Config) -> None:
-    """Recusa alocar GPU quando a porta local do proxy já está ocupada.
+    """Recusa alocar GPU quando a porta local do proxy ou do túnel já está ocupada.
 
     Sem esta checagem o daemon morria no `uvicorn` (porta em uso) e o `up`
     esperava o modelo por até `bootstrap_timeout_min` com o daemon morto.
+    Antes de morrer, varre mestres de túnel órfãos do byom: um `up` interrompido
+    com Ctrl+C deixava o master `ssh -M -fN` detached vivo, sem transporte e
+    surdo ao `ssh -O exit`, em LISTEN na porta do túnel por 80-120 s — o próximo
+    `up` recusava aqui sem `state.json` para limpar. A porta do proxy não é
+    forward ssh: quem a segura é o uvicorn do daemon, coberto por
+    `_terminate_local`.
     """
-    if not _port_free(cfg.proxy_port):
-        _die(
-            f"a porta {cfg.proxy_port} do proxy já está em uso por outro processo. "
-            "Encerre o processo que a ocupa (ou rode `byom down`) antes de alocar a GPU."
+    for label, port in (("proxy", cfg.proxy_port), ("túnel", cfg.tunnel_port)):
+        if _port_free(port):
+            continue
+        reaped = remote.reap_tunnel_masters(
+            [(cfg.tunnel_port, cfg.gateway_port)], config.config_dir()
         )
-    if not _port_free(cfg.tunnel_port):
+        for _ in range(PORT_REAP_GRACE_POLLS):
+            if not reaped or _port_free(port):
+                break
+            time.sleep(PORT_REAP_POLL_S)
+        if _port_free(port):
+            continue
+        detalhe = ""
+        if reaped:
+            detalhe = (
+                f"\n{reaped} mestre(s) de túnel órfão(s) do byom foram encerrados, "
+                f"mas a porta {port} continua em uso."
+            )
         _die(
-            f"a porta {cfg.tunnel_port} do túnel já está em uso por outro processo. "
+            f"a porta {port} do {label} já está em uso por outro processo.{detalhe} "
             "Encerre o processo que a ocupa (ou rode `byom down`) antes de alocar a GPU."
         )
 
@@ -975,11 +1010,16 @@ def _run_up_transaction(
         if isinstance(exc, KeyboardInterrupt):
             _say("Interrupted (Ctrl+C): stopping session and cleaning up local processes...")
         if allocated:
-            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            # O túnel precisa morrer com a VM ainda viva: o `ssh -O exit` só
+            # termina enquanto existe transporte. Matar a VM antes deixa o
+            # master detached órfão, mudo ao `-O exit`, segurando a porta do
+            # túnel por ~80-120 s e fazendo o próximo `up` recusar em
+            # `_check_proxy_port` sem `state.json` para limpar.
             # O daemon local pode ter subido antes da falha: sem isto ele fica
             # segurando a porta do proxy e o próximo `up` espera em vão.
             if state is not None:
                 _terminate_local(state)
+            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
         else:
             config.clear_state()
             stopped = False
@@ -990,11 +1030,14 @@ def _run_up_transaction(
         _say(f"Failed: {exc}")
         _say(f"  What to do: {_up_failure_action(exc)}")
         if allocated:
+            # Mesma ordem do bloco acima: o túnel morre com a VM viva para o
+            # `ssh -O exit` funcionar; matar a VM antes deixa o master órfão
+            # na porta do túnel.
             # The session name is the only reliable handle here: `state.json`
             # may be unreadable by the time the failure unwinds.
-            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
             if state is not None:
                 _terminate_local(state)
+            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
         else:
             config.clear_state()
             stopped = False

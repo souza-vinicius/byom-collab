@@ -8,6 +8,7 @@ import sys
 import time
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from byom import cli, colab, config, remote
@@ -254,3 +255,80 @@ def test_port_free_detecta_porta_em_uso(monkeypatch):
         sock.bind(("127.0.0.1", porta))
         sock.listen(1)
         assert cli._port_free(porta) is False
+
+
+# -- self-heal da porta do túnel --------------------------------------------
+def test_check_proxy_port_reap_mestre_orfao_e_prosegue(monkeypatch):
+    """Porta presa por mestre órfão do byom: varre, dá folga e deixa o `up` continuar.
+
+    O mestre detached de um `up` interrompido segura a 4001 mesmo depois de o
+    socket sumir; `_check_proxy_port` tem de chamá-lo pelo nome (config dir +
+    forward da porta do túnel) antes de recusar.
+    """
+    cfg = config.Config(proxy_port=49310, tunnel_port=49311)
+    chamadas: list[tuple[list, object]] = []
+
+    def fake_reap(forwards, config_dir):
+        chamadas.append((list(forwards), config_dir))
+        return 1
+
+    vistos: list[int] = []
+
+    def port_free(port: int) -> bool:
+        if port == cfg.tunnel_port and not vistos:
+            vistos.append(port)
+            return False
+        return True
+
+    monkeypatch.setattr(cli.remote, "reap_tunnel_masters", fake_reap)
+    monkeypatch.setattr(cli, "_port_free", port_free)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+
+    cli._check_proxy_port(cfg)  # não pode _die
+
+    assert chamadas == [([(cfg.tunnel_port, cfg.gateway_port)], config.config_dir())]
+
+
+def test_check_proxy_port_recusa_mesmo_depois_do_reap_e_diz_quantos_morreram(monkeypatch, capsys):
+    """Porta ocupada por processo alheio ao byom: mensagem original + contagem."""
+    cfg = config.Config(proxy_port=49320, tunnel_port=49321)
+    monkeypatch.setattr(cli.remote, "reap_tunnel_masters", lambda forwards, config_dir: 2)
+    monkeypatch.setattr(cli, "_port_free", lambda port: port != cfg.tunnel_port)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+
+    with pytest.raises(typer.Exit):
+        cli._check_proxy_port(cfg)
+
+    saida = capsys.readouterr().err
+    assert f"a porta {cfg.tunnel_port} do túnel já está em uso por outro processo" in saida
+    assert "2 mestre(s) de túnel órfão(s) do byom foram encerrados" in saida
+
+
+# -- ordem do teardown: túnel morre com a VM viva ----------------------------
+@pytest.mark.parametrize("tipo", ["interrupt", "failure"])
+def test_teardown_do_up_para_o_daemon_antes_de_matar_a_vm(monkeypatch, tipo):
+    """`_terminate_local` antes de `_stop_allocation`: sem VM viva o `-O exit` falha.
+
+    Matar a VM primeiro deixa o master `ssh -M -fN` do daemon órfão, mudo ao
+    `-O exit`, LISTEN na porta do túnel por 80-120 s — o próximo `up` recusava
+    em `_check_proxy_port` sem `state.json` para limpar.
+    """
+    falha: BaseException = KeyboardInterrupt() if tipo == "interrupt" else RuntimeError("boom")
+    _install(monkeypatch, config.Config(proxy_port=_free_port(), tunnel_port=_free_port()))
+    monkeypatch.setattr(cli, "_register_daemon", lambda cfg, state: None)
+    ordem: list[str] = []
+    monkeypatch.setattr(cli, "_terminate_local", lambda state: ordem.append("terminate_local"))
+    monkeypatch.setattr(
+        cli,
+        "_stop_allocation",
+        lambda name, endpoint="": ordem.append("stop_allocation") or True,
+    )
+    monkeypatch.setattr(
+        cli, "_wait_ready", lambda *a, **k: (_ for _ in ()).throw(falha)
+    )
+
+    resultado = runner.invoke(cli.app, ["up"])
+
+    # `KeyboardInterrupt` sai com 130 pelo CliRunner; a falha comum com 1.
+    assert resultado.exit_code in (1, 130)
+    assert ordem == ["terminate_local", "stop_allocation"]

@@ -126,6 +126,14 @@ runtime, which also listens on loopback only. It:
   compile during `[5/5]` rather than stalling the user's first prompt, and verifies
   `vllm_pid_file` liveness (`_check_runtime_alive`) when unready so a crashed
   runtime marks `vllm_down: true` with the tail of `/content/byom/logs/<runtime>.log`,
+- bounds that warmup (`WARMUP_TIMEOUT_S` = 420 s per attempt, `WARMUP_MAX_ATTEMPTS`
+  = 2) and fails open afterwards: once both attempts fail (or time out), the next
+  readiness poll marks the model ready anyway — the pre-warmup behavior — so a
+  runtime that answers `/v1/models` but never answers the chat can never stall
+  `byom up` until `bootstrap_timeout_min`; the first prompt pays the JIT instead.
+  The status payload exposes `warming_up` (a warmup is in flight) and
+  `warmup_error` (last failed attempt, e.g. `HTTP 500` or `TimeoutError`), which
+  `cli._wait_ready` shows as its own line while `[5/5]` runs,
 - keeps the idle clock, cancels jobs past `max_job_min`, and stops the runtime
   when the watchdog heartbeat is lost,
 

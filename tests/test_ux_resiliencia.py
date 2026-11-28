@@ -53,6 +53,42 @@ def test_timeout_do_worker_inclui_o_ultimo_motivo(monkeypatch):
         cli._wait_ready(config.Config(), 0.01)
 
 
+def test_wait_ready_mostra_compilacao_de_kernels_durante_o_warmup(monkeypatch, capsys):
+    """`warming_up: true` no payload → linha específica, não o `initializing` genérico."""
+    monkeypatch.setattr(cli, "READY_POLL_S", 0)
+    monkeypatch.setattr(
+        cli,
+        "_daemon_status",
+        lambda cfg, expected_session=None: {
+            "worker": {"state": "initializing", "warming_up": True, "warmup_error": None}
+        },
+    )
+
+    with pytest.raises(TimeoutError):
+        cli._wait_ready(config.Config(), 0.01)
+
+    saida = capsys.readouterr().out
+    assert "compilando kernels CUDA do prompt" in saida
+    assert "initializing: waiting" not in saida
+
+
+def test_wait_ready_mostra_falha_do_warmup_sem_travar(monkeypatch, capsys):
+    """`warmup_error` com `warming_up` falso diz que o runtime falhou no aquecimento."""
+    monkeypatch.setattr(cli, "READY_POLL_S", 0)
+    monkeypatch.setattr(
+        cli,
+        "_daemon_status",
+        lambda cfg, expected_session=None: {
+            "worker": {"state": "initializing", "warming_up": False, "warmup_error": "HTTP 500"}
+        },
+    )
+
+    with pytest.raises(TimeoutError):
+        cli._wait_ready(config.Config(), 0.01)
+
+    assert "warmup do runtime falhou (HTTP 500)" in capsys.readouterr().out
+
+
 def test_up_sem_alocacao_devolve_o_harness_configurado(tmp_path, monkeypatch):
     cfg = config.Config()
     config.apply_profile(cfg, "qwen3.8-27b-256k")

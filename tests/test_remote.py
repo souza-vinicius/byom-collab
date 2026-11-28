@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -251,7 +254,111 @@ def test_stop_stops_and_removes_the_socket(cfg, fake_ssh):
 
 def test_stop_without_master_is_noop(cfg, fake_ssh):
     build(cfg).stop()
-    assert fake_ssh.calls == []
+    # O scan de processos (`ps`) é permitido; nenhum `ssh` pode ser chamado.
+    assert [call for call in fake_ssh.calls if call["command"][0] == "ssh"] == []
+
+
+# -- teardown do master órfão (porta do túnel presa) -------------------------
+def _spawn_fake_master(*flags: str) -> subprocess.Popen[bytes]:
+    """Processo longo com a assinatura do master na argv, como `ssh -M -fN -S` deixa."""
+    script = "import time; time.sleep(3600)"
+    return subprocess.Popen([sys.executable, "-c", script, *flags])
+
+
+def test_stop_mata_mestre_orfao_destacado_que_segura_o_socket(cfg):
+    """Ctrl+C num `up` interrompido deixava o master detached vivo segurando a porta.
+
+    Com a VM morta o transporte cai e o `ssh -O exit` falha em silêncio, mas o
+    master continua em LISTEN na porta do túnel por 80-120 s e o próximo
+    `byom up` recusa em `_check_proxy_port` sem `state.json` para limpar.
+    `Remote.stop()` encontra o processo pela argv (`-S <socket>` + flags de
+    master) e o mata mesmo sem o arquivo de socket existir.
+    """
+    client = build(cfg)
+    assert not client.socket.exists()
+    mestre = _spawn_fake_master("-M", "-fN", "-S", str(client.socket))
+    try:
+        client.stop()
+        mestre.wait(timeout=2)
+        with pytest.raises(ProcessLookupError):
+            os.kill(mestre.pid, 0)
+    finally:
+        if mestre.poll() is None:
+            mestre.kill()
+            mestre.wait(timeout=5)
+
+
+def test_master_pids_exige_flag_de_master_nao_apenas_o_socket(cfg):
+    """Um cliente `ssh -S <socket>` comum (sem `-M`/`-fN`) não é alvo de teardown."""
+    client = build(cfg)
+    cliente = _spawn_fake_master("-S", str(client.socket))
+    try:
+        assert client.master_pids() == []
+    finally:
+        cliente.kill()
+        cliente.wait(timeout=5)
+
+
+def test_reap_tunnel_masters_so_mata_mestres_do_byom(cfg):
+    """A varredura do `up` não pode tocar em processo alheio.
+
+    Só conta processo cuja argv junta a assinatura do socket do config dir do
+    byom, o forward `-L 127.0.0.1:<porta>:` pedido e uma flag de master.
+    """
+    config_dir = Path(os.environ["BYOM_CONFIG_DIR"])
+    forward = ["-L", "127.0.0.1:4001:127.0.0.1:8001"]
+    mestre_byom = _spawn_fake_master(
+        "-M", "-fN", "-S", str(config_dir / "cm-byom-x-tunnel.sock"), *forward
+    )
+    estranho = _spawn_fake_master("-M", "-fN", "-S", "/tmp/nao-e-do-byom.sock", *forward)
+    try:
+        mortos = remote.reap_tunnel_masters([(4001, 8001)], config_dir)
+        assert mortos == 1
+        mestre_byom.wait(timeout=3)
+        with pytest.raises(ProcessLookupError):
+            os.kill(mestre_byom.pid, 0)
+        assert estranho.poll() is None, "processo sem a assinatura do byom não pode ser tocado"
+    finally:
+        for filho in (mestre_byom, estranho):
+            if filho.poll() is None:
+                filho.kill()
+                filho.wait(timeout=5)
+
+
+@pytest.mark.parametrize("reaparece", [False, True])
+def test_reap_revalida_argv_antes_do_sigkill_sem_tocar_pid_reutilizado(
+    cfg, monkeypatch, reaparece
+):
+    """O golpe final só atinge quem ainda carrega a assinatura na argv.
+
+    Um pid morto pelo SIGTERM pode ser reutilizado por processo alheio antes
+    do SIGKILL; sem revalidação, o reap mataria o recém-dono. `reaparece=True`
+    é o mestre teimoso que sobrevive ao TERM com a mesma argv: esse recebe o
+    KILL.
+    """
+    config_dir = Path(os.environ["BYOM_CONFIG_DIR"])
+    args_match = (
+        f"ssh -M -fN -S {config_dir / 'cm-byom-x-tunnel.sock'} "
+        "-L 127.0.0.1:4001:127.0.0.1:8001 -l root byom-x"
+    )
+    golpes: list[int] = []
+    varreduras = [[(4242, args_match)], [(4242, args_match)] if reaparece else []]
+
+    def fake_table() -> list[tuple[int, str]]:
+        return varreduras.pop(0)
+
+    def fake_kill(pid: int, sig: int) -> None:
+        golpes.append(sig)
+
+    monkeypatch.setattr(remote, "_process_table", fake_table)
+    monkeypatch.setattr(remote.os, "kill", fake_kill)
+    monkeypatch.setattr(remote.time, "sleep", lambda _s: None)
+
+    mortos = remote.reap_tunnel_masters([(4001, 8001)], config_dir)
+
+    assert mortos == 1
+    esperado = [signal.SIGTERM, signal.SIGKILL] if reaparece else [signal.SIGTERM]
+    assert golpes == esperado
 
 
 _real_validate_ssh_key = remote.validate_ssh_key

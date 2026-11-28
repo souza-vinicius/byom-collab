@@ -959,6 +959,150 @@ async def test_poll_readiness_executa_warmup_multitoken_no_llama_cpp_antes_de_fi
     assert seen_warmup[0]["model"] == "inkling-2-mini"
 
 
+async def test_poll_readiness_falha_abre_depois_de_duas_tentativas_de_warmup(
+    gateway_module, shutdowns, tmp_path
+):
+    """Warmup que falha 2x não pode travar o `[5/5]` para sempre (fail-open).
+
+    Na sessão T4 real o gateway respondia `/v1/models` 200 mas o warmup nunca
+    completava: sem prazo nem limite de tentativas, `model_ready` não vinha e
+    o `byom up` esperava os 459 s inteiros. Depois de `WARMUP_MAX_ATTEMPTS`
+    falhas o próximo poll marca ready mesmo (comportamento pré-warmup: o
+    primeiro prompt paga o JIT, nunca uma espera permanente).
+    """
+    import os
+
+    pid_file = tmp_path / "vllm.pid"
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    class BrokenWarmupVLLM(FakeVLLM):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/chat/completions":
+                return httpx.Response(500, json={"error": {"message": "no kernels"}})
+            return super().handler(request)
+
+    fake = BrokenWarmupVLLM()
+    _app, gateway = build_app(
+        gateway_module,
+        fake,
+        shutdowns,
+        runtime="llama-cpp",
+        vllm_pid_file=str(pid_file),
+    )
+    try:
+        # Tentativa 1 falha; tentativa 2 falha (atinge o limite); no terceiro
+        # poll o warmup está desabilitado e o ready vem mesmo assim.
+        assert await gateway.poll_readiness() is False
+        assert await gateway.poll_readiness() is False
+        assert await gateway.poll_readiness() is True
+        assert gateway.model_ready is True
+        assert gateway._warmup_attempts == gateway_module.WARMUP_MAX_ATTEMPTS
+
+        payload = gateway.status_payload()
+        assert payload["warming_up"] is False
+        assert payload["warmup_error"]
+        assert "HTTP 500" in payload["warmup_error"]
+
+        # Ready se mantém: poll algum reenvia warmup depois do limite.
+        assert await gateway.poll_readiness() is True
+        assert fake.requests == []
+    finally:
+        await gateway.aclose()
+
+
+async def test_status_payload_mostra_warming_up_durante_o_warmup(
+    gateway_module, shutdowns, tmp_path
+):
+    """Enquanto o warmup está em voo, `/health` diz `warming_up: true`."""
+    import os
+
+    pid_file = tmp_path / "vllm.pid"
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    gate = asyncio.Event()
+
+    class SlowWarmupVLLM(FakeVLLM):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/chat/completions":
+
+                async def body():
+                    await gate.wait()
+                    yield b'{"choices": [{"message": {"content": "ok"}}]}'
+
+                return httpx.Response(
+                    200, content=body(), headers={"content-type": "application/json"}
+                )
+            return super().handler(request)
+
+    fake = SlowWarmupVLLM()
+    _app, gateway = build_app(
+        gateway_module,
+        fake,
+        shutdowns,
+        runtime="llama-cpp",
+        vllm_pid_file=str(pid_file),
+    )
+    try:
+        task = asyncio.create_task(gateway.poll_readiness())
+        assert await wait_for(lambda: gateway.status_payload()["warming_up"] is True)
+        mid = gateway.status_payload()
+        assert mid["warming_up"] is True
+        assert mid["warmup_error"] is None
+        assert gateway.model_ready is False
+
+        gate.set()
+        assert await task is True
+        assert gateway.model_ready is True
+        done = gateway.status_payload()
+        assert done["warming_up"] is False
+        assert done["warmup_error"] is None
+    finally:
+        gate.set()
+        await gateway.aclose()
+
+
+async def test_warmup_tem_prazo_maximo_e_nao_pende_para_sempre(
+    gateway_module, shutdowns, tmp_path, monkeypatch
+):
+    """Um POST de warmup que nunca responde estoura `WARMUP_TIMEOUT_S` e conta como falha."""
+    import os
+
+    monkeypatch.setattr(gateway_module, "WARMUP_TIMEOUT_S", 0.1)
+    pid_file = tmp_path / "vllm.pid"
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    gate = asyncio.Event()
+
+    class HangingWarmupVLLM(FakeVLLM):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/chat/completions":
+
+                async def body():
+                    await gate.wait()
+                    yield b"{}"
+
+                return httpx.Response(
+                    200, content=body(), headers={"content-type": "application/json"}
+                )
+            return super().handler(request)
+
+    fake = HangingWarmupVLLM()
+    _app, gateway = build_app(
+        gateway_module,
+        fake,
+        shutdowns,
+        runtime="llama-cpp",
+        vllm_pid_file=str(pid_file),
+    )
+    try:
+        assert await gateway.poll_readiness() is False
+        assert gateway._warmup_attempts == 1
+        assert gateway._warming_up is False
+        assert gateway._warmup_error == "TimeoutError"
+        assert gateway.model_ready is False
+    finally:
+        gate.set()
+        await gateway.aclose()
+
+
 async def test_gateway_converte_reasoning_content_em_bloco_think_no_stream(
     gateway_module, shutdowns
 ):

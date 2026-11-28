@@ -2534,7 +2534,10 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
             # 5. Daemon + wait ready
             exec_etapas.iniciar(
                 4,
-                dica="Carregando o modelo na GPU. Quando terminar, a API responde sozinha.",
+                dica=(
+                    "Carregando o modelo na GPU. Quando terminar, a API responde sozinha. "
+                    "A primeira carga na T4 também compila kernels CUDA e pode levar ~5 min."
+                ),
             )
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 cli._register_daemon(cfg, state)
