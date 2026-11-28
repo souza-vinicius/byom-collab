@@ -432,9 +432,9 @@ não são reescritos: a tela exibe o bloco para inserção manual. O `byom up` n
 toca em nenhum arquivo de agente, então um `opencode.jsonc` nunca derruba a
 etapa `[2/5]`.
 
-**dsh:** se `~/.dsh/profiles/desktop/cordis.patch.yml` existir, a tela
-**Configurar harness** adiciona `providers.byom` à
-entrada `llm-pi-ai` (compatível com OpenAI, `baseURL` apontando para o proxy
+**dsh:** a tela **Configurar harness** adiciona `providers.byom` à entrada
+`llm-pi-ai` de `~/.dsh/profiles/desktop/cordis.patch.yml` (criando o arquivo se
+não existir) (compatível com OpenAI, `baseURL` apontando para o proxy
 local, o modelo com o `contextWindow` do perfil ativo e `apiKeyEnv: BYOM_API_KEY`
 caso ainda não haja uma chave definida) e define `agent-default-model` como
 `byom`. Nada mais é alterado ou removido: outros provedores, modelos, variáveis
