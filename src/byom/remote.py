@@ -107,13 +107,19 @@ def reap_tunnel_masters(forwards: Sequence[tuple[int, int]], config_dir: Path) -
     tocado. Devolve quantos processos receberam sinal.
     """
     signature = f"{config_dir}/cm-"
-    targets: list[int] = []
-    for pid, args in _process_table():
-        if signature not in args or not _master_flags(args):
-            continue
-        if not any(f"-L 127.0.0.1:{local}:" in args for local, _ in forwards):
-            continue
-        targets.append(pid)
+
+    def _matching() -> list[int]:
+        """Pids cuja argv junta os três sinais: socket `cm-`, forward pedido, flag de master."""
+        found: list[int] = []
+        for pid, args in _process_table():
+            if signature not in args or not _master_flags(args):
+                continue
+            if not any(f"-L 127.0.0.1:{local}:" in args for local, _ in forwards):
+                continue
+            found.append(pid)
+        return found
+
+    targets = _matching()
     signaled = 0
     for pid in targets:
         try:
@@ -124,7 +130,13 @@ def reap_tunnel_masters(forwards: Sequence[tuple[int, int]], config_dir: Path) -
     if not targets:
         return 0
     time.sleep(1.0)
+    # Revalida a argv antes do SIGKILL: um pid morto pelo TERM pode ser
+    # reutilizado por processo alheio no intervalo, e só a assinatura original
+    # autoriza o golpe final (mesma reconsulta que `Remote.stop()` faz por giro).
+    survivors = set(_matching())
     for pid in targets:
+        if pid not in survivors:
+            continue
         try:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, OSError):

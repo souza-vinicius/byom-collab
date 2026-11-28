@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -322,6 +323,42 @@ def test_reap_tunnel_masters_so_mata_mestres_do_byom(cfg):
             if filho.poll() is None:
                 filho.kill()
                 filho.wait(timeout=5)
+
+
+@pytest.mark.parametrize("reaparece", [False, True])
+def test_reap_revalida_argv_antes_do_sigkill_sem_tocar_pid_reutilizado(
+    cfg, monkeypatch, reaparece
+):
+    """O golpe final só atinge quem ainda carrega a assinatura na argv.
+
+    Um pid morto pelo SIGTERM pode ser reutilizado por processo alheio antes
+    do SIGKILL; sem revalidação, o reap mataria o recém-dono. `reaparece=True`
+    é o mestre teimoso que sobrevive ao TERM com a mesma argv: esse recebe o
+    KILL.
+    """
+    config_dir = Path(os.environ["BYOM_CONFIG_DIR"])
+    args_match = (
+        f"ssh -M -fN -S {config_dir / 'cm-byom-x-tunnel.sock'} "
+        "-L 127.0.0.1:4001:127.0.0.1:8001 -l root byom-x"
+    )
+    golpes: list[int] = []
+    varreduras = [[(4242, args_match)], [(4242, args_match)] if reaparece else []]
+
+    def fake_table() -> list[tuple[int, str]]:
+        return varreduras.pop(0)
+
+    def fake_kill(pid: int, sig: int) -> None:
+        golpes.append(sig)
+
+    monkeypatch.setattr(remote, "_process_table", fake_table)
+    monkeypatch.setattr(remote.os, "kill", fake_kill)
+    monkeypatch.setattr(remote.time, "sleep", lambda _s: None)
+
+    mortos = remote.reap_tunnel_masters([(4001, 8001)], config_dir)
+
+    assert mortos == 1
+    esperado = [signal.SIGTERM, signal.SIGKILL] if reaparece else [signal.SIGTERM]
+    assert golpes == esperado
 
 
 _real_validate_ssh_key = remote.validate_ssh_key
