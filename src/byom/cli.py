@@ -521,7 +521,9 @@ def _wait_ready(
             ]
             motivo = " | ".join(motivos) or "sem motivo informado"
             if worker.get("state") == "unavailable" and (
-                tunnel.get("state") == "failed" or watchdog.get("state") == "gave_up"
+                worker.get("vllm_down")
+                or tunnel.get("state") == "failed"
+                or watchdog.get("state") == "gave_up"
             ):
                 raise TimeoutError(f"worker indisponível: {motivo}")
             current = f"{worker.get('state')}: {worker.get('error') or 'waiting'}"
@@ -697,40 +699,82 @@ def _enrich_endpoint(state: config.State) -> None:
         return
 
 
-def _stop_allocation(name: str) -> bool:
+def _stop_allocation(name: str, endpoint: str = "") -> bool:
     """Stop an allocated session by name and try to confirm the deallocation.
 
     `colab stop -s <name>` treats an unknown session as a no-op, so calling it
-    is idempotent and does not depend on `state.json`. When the CLI cannot
-    confirm, the local record is kept so `byom down` can try again.
+    is idempotent and does not depend on `state.json`. Even if `colab stop`
+    fails (e.g., HTTP 404 after server-side unassign or request timeout), we
+    still confirm via `colab.is_allocated(name, endpoint)` so `state.json` is
+    never left pointing to an already-terminated session.
     """
     _say(f"Stopping session '{name}'")
+    if not endpoint:
+        try:
+            loaded = config.load_state()
+        except config.StateFileError:
+            loaded = None
+        if loaded is not None and loaded.session == name:
+            endpoint = loaded.endpoint
+
+    interrupted: KeyboardInterrupt | None = None
     try:
         colab.stop(name)
+    except KeyboardInterrupt as exc:
+        interrupted = exc
+        _say(f"Interrupted while stopping '{name}'; confirming session state...")
     except colab.ColabCliError as exc:
         _say(f"Warning: `colab stop -s {name}` failed ({exc})")
-        _say("  The VM may still be allocated; run `byom down` after fixing the CLI")
-        return False
+
+    confirmed = False
     try:
-        confirmed = not colab.is_allocated(name)
+        confirmed = not colab.is_allocated(name, endpoint)
+    except KeyboardInterrupt as exc:
+        interrupted = exc
+        confirmed = False
     except colab.ColabCliError as exc:
         _say(f"Warning: could not confirm shutdown ({exc})")
         confirmed = False
+
     if not confirmed:
         _say("Unknown: could not confirm deallocation")
         _say("  The VM may still be consuming compute units; run `byom down`")
+        if interrupted is not None:
+            raise interrupted
         return False
     try:
         config.clear_state(expected_session=name)
     except config.StateFileError as exc:
         # Alguém registrou outra sessão no meio do caminho: o state alheio fica.
         _say(f"Warning: {exc}")
+        if interrupted is not None:
+            raise interrupted from exc
         return False
     # O pin da chave de host vale por sessão: a próxima sessão é outra VM.
     remote.forget_session_host_key(name)
     _restore_harness(_say)
     _say("Session stopped (confirmed by Colab)")
+    if interrupted is not None:
+        raise interrupted
     return True
+
+
+def _is_transient_ssh_drop(exc: remote.RemoteError, client: remote.Remote) -> bool:
+    """True when bootstrap failed due to a dropped SSH master/WebSocket tunnel."""
+    alive_fn = getattr(client, "alive", None)
+    if callable(alive_fn) and not alive_fn():
+        return True
+    msg = str(exc)
+    return any(
+        marker in msg
+        for marker in (
+            "Broken pipe",
+            "Connection closed",
+            "Connection reset",
+            "exit code 255",
+            "is not active",
+        )
+    )
 
 
 def _bootstrap_worker(cfg: config.Config, state: config.State, client: remote.Remote) -> None:
@@ -748,15 +792,30 @@ def _bootstrap_worker(cfg: config.Config, state: config.State, client: remote.Re
         _say("Uploading worker")
         client.upload(tarball, REMOTE_TARBALL)
 
-    _say(f"Running bootstrap (installing dependencies and starting {cfg.runtime})")
-    result = client.run(
-        f"mkdir -p /content/byom && tar xzf {REMOTE_TARBALL} -C /content/byom "
-        "&& bash /content/byom/bootstrap.sh",
-        timeout=3600,
-    )
-    lines = [line for line in result.output.splitlines() if line.strip()]
-    if lines:
-        _say(f"  {lines[-1]}")
+        _say(f"Running bootstrap (installing dependencies and starting {cfg.runtime})")
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                result = client.run(
+                    f"mkdir -p /content/byom && tar xzf {REMOTE_TARBALL} -C /content/byom "
+                    "&& bash /content/byom/bootstrap.sh",
+                    timeout=3600,
+                )
+                break
+            except remote.RemoteError as exc:
+                if not _is_transient_ssh_drop(exc, client) or attempt >= max_attempts:
+                    raise
+                _say(
+                    f"Warning: SSH connection dropped during bootstrap "
+                    f"(attempt {attempt}/{max_attempts}); reconnecting and resuming..."
+                )
+                client.stop()
+                client.start()
+                if not client.run(f"test -f {REMOTE_TARBALL}", check=False).ok:
+                    client.upload(tarball, REMOTE_TARBALL)
+        lines = [line for line in result.output.splitlines() if line.strip()]
+        if lines:
+            _say(f"  {lines[-1]}")
 
 
 def _register_daemon(cfg: config.Config, state: config.State) -> None:
@@ -916,7 +975,7 @@ def _run_up_transaction(
         if isinstance(exc, KeyboardInterrupt):
             _say("Interrupted (Ctrl+C): stopping session and cleaning up local processes...")
         if allocated:
-            stopped = _stop_allocation(name)
+            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
             # O daemon local pode ter subido antes da falha: sem isto ele fica
             # segurando a porta do proxy e o próximo `up` espera em vão.
             if state is not None:
@@ -933,7 +992,7 @@ def _run_up_transaction(
         if allocated:
             # The session name is the only reliable handle here: `state.json`
             # may be unreadable by the time the failure unwinds.
-            stopped = _stop_allocation(name)
+            stopped = _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
             if state is not None:
                 _terminate_local(state)
         else:

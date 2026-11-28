@@ -345,6 +345,34 @@ class Gateway:
             self._schedule_unassign_fallback("idle shutdown accepted")
             return True, "idle"
 
+    def _check_runtime_alive(self) -> tuple[bool, str]:
+        """Return (alive, reason) by checking if the runtime PID still exists."""
+        pid_path = Path(self.cfg.vllm_pid_file)
+        if not pid_path.is_file():
+            return True, ""
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return True, ""
+        try:
+            os.kill(pid, 0)
+            return True, ""
+        except PermissionError:
+            return True, ""
+        except ProcessLookupError:
+            log_path = pid_path.parent / "logs" / f"{self.cfg.runtime}.log"
+            tail = "process exited unexpectedly"
+            if log_path.is_file():
+                try:
+                    raw_log = log_path.read_text(encoding="utf-8", errors="replace")
+                    lines = [line.strip() for line in raw_log.splitlines() if line.strip()]
+                    if lines:
+                        joined = " | ".join(lines[-5:])
+                        tail = joined[-300:] if len(joined) > 300 else joined
+                except OSError:
+                    pass
+            return False, f"Runtime {self.cfg.runtime} (pid {pid}) exited during startup: {tail}"
+
     # -- readiness and supervision ----------------------------------------
     async def poll_readiness(self) -> bool:
         path = "/v1/audio/voices" if self.cfg.runtime == "tts" else "/v1/models"
@@ -359,6 +387,15 @@ class Gateway:
             self._model_ready = True
             self._idle_since = time.monotonic()
             log.info("Model ready")
+        elif not ready:
+            if self._model_ready:
+                self._model_ready = False
+                log.warning("Model readiness lost")
+            if not self._vllm_down:
+                alive, reason = self._check_runtime_alive()
+                if not alive:
+                    log.error("%s", reason)
+                    await self.mark_failed(reason)
         return ready
 
     async def readiness_loop(self, stop: asyncio.Event) -> None:

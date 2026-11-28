@@ -4,7 +4,7 @@ title: Troubleshooting the Worker Session
 description: Symptom to cause to action for the failures seen while bringing a session up: silent runtime exit, missing CUDA libraries, unsupported PTX, a worker stuck initializing, a tunnel that drops right after up, and Colab allocation refusals.
 tags: [troubleshooting, runbook, bootstrap, cuda, gateway, tunnel, colab]
 status: stable
-generated: { by: opencode/deepseek-v4.1-flash, at: 2026-11-28T13:14:06Z }
+generated: { by: opencode/deepseek-v4.1-flash, at: 2026-11-28T20:12:00Z }
 sources:
   - id: bootstrap
     resource: /worker/bootstrap.sh
@@ -68,31 +68,35 @@ In the CLI, `byom up` classifies allocation, timeout, and SSH errors and prints
 | `Backend rejected accelerator` | Account lacks quota or entitlement for the requested GPU (HTTP 400) | Choose another GPU in `config.toml` or via `Selecionar GPU` in the TUI |
 | `a porta 4000 do proxy já está em uso` or `a porta 4001 do túnel já está em uso` | A local process holds a port needed by the daemon | Stop that process or run `byom down` before allocating a GPU; `up` now checks both ports before allocation |
 | `Worker did not become ready within ... (last state: ...)` | Model load failed, tunnel dropped, or the GPU quota ran out | Use the reported last state as the lead, run `byom status`, then read the VM logs with the command above |
+| SSH drop (`Broken pipe` / `exit code 255`) during multi-GB model download | Colab WebSocket tunnel dropped mid-transfer while `prepare_runtime.py` downloaded weights | `cli._bootstrap_worker` automatically reconnects (up to 3 attempts) and `prepare_runtime.download` skips artifacts already written via atomic `.part` replacement (re-checking `sha256` when available) |
 
-## Known limitation: a crash after the bootstrap window
+## Crashes after the bootstrap window
 
-The bootstrap only proves the runtime lived for the first 10 s. If it dies
-later, the gateway keeps polling `/v1/models` and `byom up` waits up to
-`bootstrap_timeout_min` (30 min) with the worker in `initializing`. There is no
-process watchdog for the runtime yet, and `byom status` shows the same
-`initializing` whether the model is still loading or the process is gone: the
-gateway only knows the HTTP result.
+Previously, `bootstrap.sh` only proved the runtime lived for the first 10 s.
+Now `worker/gateway.py` (`poll_readiness` -> `_check_runtime_alive`) monitors the
+PID recorded in `vllm_pid_file` while waiting for HTTP readiness:
 
-Workarounds:
-
-- `byom down` and `byom up`: a crash during the first 10 s now prints the
-  runtime log tail, which names the cause.
-- While the session is up, read the logs with the command above and look for
-  `CUDA error`, `failed to load model` or an out-of-memory line.
+- If that PID exits unexpectedly (`ProcessLookupError`), the gateway reads the
+  last lines of `/content/byom/logs/<runtime>.log`, transitions immediately to
+  `vllm_down: true` with `shutdown_reason`, stops lingering processes, and
+  schedules the unassign fallback.
+- `cli._wait_ready` aborts immediately whenever `worker.vllm_down` is true
+  instead of waiting up to `bootstrap_timeout_min` (30 min), surfacing the log
+  tail (`CUDA error`, `out of memory`, etc.) directly to the CLI/TUI user.
 
 ## Recovering a session
 
 `byom down` stops the VM and restores the harness config, including when the
-deallocation cannot be confirmed. It is idempotent: a session recorded in
-`state.json` but already stopped is reported as such, and the state is cleared
-only after confirmation. If the daemon is not responding, `byom status` reports
-`Worker: unavailable (local daemon is not responding)` and `byom down` still
-stops the allocation by the session name recorded in `state.json`.
+deallocation cannot be confirmed. Failed `byom up` teardowns (`_stop_allocation`)
+likewise confirm whether the session or endpoint is still active via
+`colab.is_allocated` even when `colab stop` fails or times out (guarded by a
+60 s default `COLAB_CLI_REQUEST_TIMEOUT`), clearing `state.json` whenever Colab
+confirms the VM is gone. Both paths are idempotent: a session recorded in
+`state.json` but already stopped clears local state cleanly, while unconfirmed
+sessions retain `state.json` so `byom down` can retry. If the daemon is not
+responding, `byom status` reports `Worker: unavailable (local daemon is not
+responding)` and `byom down` still stops the allocation by the session name
+recorded in `state.json`.
 
 Related: [Worker Runtime](./worker-runtime.md) and
 [Connection Path](./connection-path.md).

@@ -2547,11 +2547,19 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
             exec_etapas.concluir(4, "API respondendo")
         except KeyboardInterrupt:
             exec_etapas.registrar_log(buf.getvalue())
+            for idx, et in enumerate(exec_etapas.etapas):
+                if et.estado == "andamento":
+                    exec_etapas.atualizar_detalhe(
+                        idx,
+                        "cancelado; encerrando sessão no Colab..."
+                        if allocated
+                        else "cancelado",
+                    )
             if allocated:
                 # Mesmo teardown da CLI: `colab stop -s <nome>` não depende do
                 # state.json e é idempotente para uma sessão inexistente.
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    cli._stop_allocation(name)
+                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
                     if state is not None:
                         cli._terminate_local(state)
             else:
@@ -2562,10 +2570,15 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
             exec_etapas.registrar_log(str(exc))
             for idx, et in enumerate(exec_etapas.etapas):
                 if et.estado == "andamento":
-                    exec_etapas.falhar(idx, "falhou")
+                    exec_etapas.falhar(
+                        idx,
+                        "falhou; encerrando sessão no Colab..."
+                        if allocated
+                        else "falhou",
+                    )
             if allocated:
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    cli._stop_allocation(name)
+                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
                     if state is not None:
                         cli._terminate_local(state)
             else:
@@ -2645,6 +2658,36 @@ def _executar_chat(con: Console, cli: Any, estado: EstadoLocal) -> str:
         return "menu"
 
     cfg = _carregar_config(con)
+    status_payload = cli._daemon_status(cfg, expected_session=estado.sessao_nome or None)
+    if status_payload is not None:
+        worker = status_payload.get("worker") or {}
+        tunnel = status_payload.get("tunnel") or {}
+        worker_state = worker.get("state")
+        if worker_state == "initializing":
+            _renderizar_erro(
+                con,
+                "O modelo ainda não está pronto para conversar.",
+                "O worker remoto ainda está carregando o modelo na GPU "
+                "(HTTP 503: Model is not ready yet).",
+                "Aguarde a inicialização terminar ou use 'Verificar estado da sessão' "
+                "para acompanhar o estado do worker.",
+            )
+            return _perguntar_proximo_passo("chat", ler_estado_local())
+        if worker_state == "unavailable":
+            motivo = (
+                worker.get("error")
+                or tunnel.get("last_error")
+                or "O worker remoto está indisponível."
+            )
+            _renderizar_erro(
+                con,
+                "O modelo está indisponível nesta sessão.",
+                str(motivo),
+                "Use 'Verificar estado da sessão' para ver o diagnóstico "
+                "ou encerre a sessão e inicie novamente.",
+            )
+            return _perguntar_proximo_passo("chat", ler_estado_local())
+
     endpoint = f"http://127.0.0.1:{cfg.proxy_port}/v1"
     try:
         resultado = llm_chat.run_setup(url=endpoint, model_name=cfg.served_model_name)
@@ -2706,11 +2749,27 @@ def _executar_chat(con: Console, cli: Any, estado: EstadoLocal) -> str:
             duracao_s=time.monotonic() - inicio,
         )
     else:
+        stderr = resultado_chat.stderr or ""
+        if "Model is not ready yet" in stderr:
+            causa = (
+                "O modelo ainda está carregando na GPU do Colab "
+                "(HTTP 503: Model is not ready yet)."
+            )
+            acao = (
+                "Aguarde o carregamento terminar e confira em 'Verificar estado da sessão' "
+                "antes de abrir o chat."
+            )
+        elif "vLLM unavailable" in stderr:
+            causa = "O servidor do modelo no Colab encerrou ou falhou durante a execução."
+            acao = "Use 'Verificar estado da sessão' para ver o motivo ou reinicie a sessão."
+        else:
+            causa = "A API do modelo pode estar indisponível ou a sessão pode ter sido encerrada."
+            acao = "Use 'Verificar estado da sessão' para conferir o worker e o túnel."
         _renderizar_erro(
             con,
             f"O chat terminou com erro (código {codigo}).",
-            "A API do modelo pode estar indisponível ou a sessão pode ter sido encerrada.",
-            "Use 'Verificar estado da sessão' para conferir o worker e o túnel.",
+            causa,
+            acao,
             detalhes_tecnicos=resultado_chat.stderr,
         )
     return _perguntar_proximo_passo("chat", ler_estado_local())

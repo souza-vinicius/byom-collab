@@ -318,6 +318,7 @@ class Remote:
                     stderr=subprocess.DEVNULL,
                     timeout=MASTER_TIMEOUT_S,
                     check=False,
+                    start_new_session=True,
                 )
             except subprocess.TimeoutExpired:
                 reason = f"connection did not return within {int(MASTER_TIMEOUT_S)}s"

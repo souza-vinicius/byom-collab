@@ -876,3 +876,46 @@ def test_tts_audio_speech_passa_bytes_e_voices(gateway_module, shutdowns):
     assert speech.status_code == 200
     assert speech.headers["content-type"] == "audio/wav"
     assert speech.content == b"RIFFwav"
+
+
+async def test_poll_readiness_detecta_morte_do_processo_runtime(
+    gateway_module, shutdowns, tmp_path, monkeypatch
+):
+    pid_file = tmp_path / "vllm.pid"
+    pid_file.write_text("424242\n", encoding="utf-8")
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "llama-cpp.log").write_text(
+        "loading model\ncudaMalloc failed: out of memory\n",
+        encoding="utf-8",
+    )
+
+    class DownVLLM(FakeVLLM):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/models":
+                raise httpx.ConnectError("connection refused", request=request)
+            return super().handler(request)
+
+    def fake_kill(pid: int, sig: int) -> None:
+        if pid == 424242 and sig == 0:
+            raise ProcessLookupError(pid, "No such process")
+        raise AssertionError(f"unexpected kill({pid}, {sig})")
+
+    monkeypatch.setattr(gateway_module.os, "kill", fake_kill)
+    fake = DownVLLM()
+    app, gateway = build_app(
+        gateway_module,
+        fake,
+        shutdowns,
+        runtime="llama-cpp",
+        vllm_pid_file=str(pid_file),
+    )
+
+    ready = await gateway.poll_readiness()
+
+    assert ready is False
+    assert gateway._vllm_down is True
+    payload = gateway.status_payload()
+    assert payload["vllm_down"] is True
+    assert "cudaMalloc failed: out of memory" in payload["shutdown_reason"]
+    assert "llama-cpp" in payload["shutdown_reason"]

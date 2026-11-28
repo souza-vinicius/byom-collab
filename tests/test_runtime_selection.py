@@ -731,4 +731,50 @@ def test_vision_gib_por_variante_usa_o_projetor_publicado(prepare_module):
     )
 
 
+def test_prepare_download_reaproveita_arquivo_existente_e_revalida_sha(
+    prepare_module, tmp_path, monkeypatch
+):
+    import hashlib
+    import io
+
+    content = b"modelo-completo"
+    expected_sha = hashlib.sha256(content).hexdigest()
+    target = tmp_path / "weights.gguf"
+    target.write_bytes(content)
+
+    calls = 0
+
+    def fail_urlopen(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("should not download existing complete file")
+
+    monkeypatch.setattr(prepare_module.urllib.request, "urlopen", fail_urlopen)
+
+    assert prepare_module.download("https://example.invalid/w.gguf", target) == target
+    assert prepare_module.download("https://example.invalid/w.gguf", target, expected_sha) == target
+    assert calls == 0
+
+    # Digest divergente força novo download limpo.
+    target.write_bytes(b"corrompido")
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def ok_urlopen(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return FakeResp(content)
+
+    monkeypatch.setattr(prepare_module.urllib.request, "urlopen", ok_urlopen)
+
+    assert prepare_module.download("https://example.invalid/w.gguf", target, expected_sha) == target
+    assert calls == 1
+    assert target.read_bytes() == content
+
+
 
