@@ -42,7 +42,6 @@ def _install(monkeypatch, config_obj: config.Config | None = None) -> config.Con
     cfg = config_obj or config.Config()
     monkeypatch.setattr(config, "load_config", lambda: cfg)
     config.save_config(cfg)
-    monkeypatch.setattr(cli, "_sync_external_configs", lambda *a, **k: None)
     monkeypatch.setattr(cli, "_check_orphans", lambda: None)
     monkeypatch.setattr(cli, "_bootstrap_worker", lambda *a, **k: None)
     monkeypatch.setattr(cli.remote, "Remote", _FakeRemote)

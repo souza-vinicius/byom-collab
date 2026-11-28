@@ -8,7 +8,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from byom import cli, colab, config, opencode, remote, tui
+from byom import cli, colab, config, remote, tui
 
 runner = CliRunner()
 
@@ -89,39 +89,6 @@ def test_wait_ready_mostra_falha_do_warmup_sem_travar(monkeypatch, capsys):
     assert "warmup do runtime falhou (HTTP 500)" in capsys.readouterr().out
 
 
-def test_up_sem_alocacao_devolve_o_harness_configurado(tmp_path, monkeypatch):
-    cfg = config.Config()
-    config.apply_profile(cfg, "qwen3.8-27b-256k")
-    config.save_config(cfg)
-    monkeypatch.setattr(cli.colab, "unregistered_sessions", lambda known=None: [])
-    monkeypatch.setattr(
-        cli.opencode,
-        "sync_config",
-        lambda cfg, explicit_path=None: opencode.SyncResult(
-            path=tmp_path / "opencode.json", model="byom/qwen", changed=True
-        ),
-    )
-    monkeypatch.setattr(
-        cli.colab,
-        "new",
-        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("GPU quota exceeded")),
-    )
-    restaurados: list[str] = []
-    monkeypatch.setattr(
-        cli.harness_state,
-        "restore",
-        lambda: (restaurados.append("OpenCode") or ["OpenCode"], None),
-    )
-
-    result = runner.invoke(cli.app, ["up"])
-
-    assert result.exit_code == 1
-    assert "GPU quota exceeded" in result.output
-    assert "[1/5]" in result.output
-    assert "[3/5]" in result.output
-    assert restaurados == ["OpenCode"]
-
-
 def test_down_sem_confirmacao_devolve_o_harness(monkeypatch):
     config.save_state(
         config.State(
@@ -199,22 +166,9 @@ def test_up_cli_exibe_orientacao_acionavel_em_falhas_do_colab(
     config.save_config(cfg)
     monkeypatch.setattr(cli.colab, "unregistered_sessions", lambda known=None: [])
     monkeypatch.setattr(
-        cli.opencode,
-        "sync_config",
-        lambda cfg, explicit_path=None: opencode.SyncResult(
-            path=tmp_path / "opencode.json", model="byom/qwen", changed=True
-        ),
-    )
-    monkeypatch.setattr(
         cli.colab,
         "new",
         lambda *args, **kwargs: (_ for _ in ()).throw(exc_cls(msg)),
-    )
-    restaurados: list[str] = []
-    monkeypatch.setattr(
-        cli.harness_state,
-        "restore",
-        lambda: (restaurados.append("OpenCode") or ["OpenCode"], None),
     )
 
     result = runner.invoke(cli.app, ["up"])
@@ -223,7 +177,6 @@ def test_up_cli_exibe_orientacao_acionavel_em_falhas_do_colab(
     assert "Failed:" in result.output
     assert "What to do:" in result.output
     assert esperado_acao in result.output
-    assert restaurados == ["OpenCode"]
 
 
 def test_up_cli_interrompido_informa_limpeza_e_resumo_inclui_webui(monkeypatch):
@@ -249,7 +202,6 @@ def test_up_cli_interrompido_informa_limpeza_e_resumo_inclui_webui(monkeypatch):
         def run(self, *args, **kwargs):
             return remote.RemoteResult(returncode=0, output="ok")
 
-    monkeypatch.setattr(cli, "_sync_external_configs", lambda *a, **k: None)
     monkeypatch.setattr(cli, "_check_orphans", lambda: None)
     monkeypatch.setattr(cli.remote, "Remote", FakeRemote)
     monkeypatch.setattr(colab, "new", lambda *a, **k: None)

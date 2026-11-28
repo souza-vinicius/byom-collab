@@ -5,7 +5,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from byom import cli, config, opencode
+from byom import cli, config, dsh, harness_state, opencode
 
 
 def _save_active_state():
@@ -19,7 +19,9 @@ def _save_active_state():
     )
 
 
-def test_up_force_downs_before_sync_and_new_allocation(tmp_path: Path, monkeypatch):
+def test_up_force_downs_before_new_allocation_e_nao_sincroniza_harness(
+    tmp_path: Path, monkeypatch
+):
     monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
     cfg = config.Config()
     config.apply_profile(cfg, "qwen3.8-27b-256k")
@@ -57,49 +59,96 @@ def test_up_force_downs_before_sync_and_new_allocation(tmp_path: Path, monkeypat
 
     monkeypatch.setattr(cli, "_down", down)
     monkeypatch.setattr(cli.colab, "unregistered_sessions", unregistered_sessions)
-    monkeypatch.setattr(cli.opencode, "sync_config", sync)
+    monkeypatch.setattr(opencode, "sync_config", sync)
     monkeypatch.setattr(cli.colab, "new", allocate)
     monkeypatch.setattr(cli.remote, "Remote", FakeRemote)
 
     result = CliRunner().invoke(cli.app, ["up", "--force"])
 
     assert result.exit_code == 1
-    assert (
-        events.index("down")
-        < events.index("orphans")
-        < events.index("sync")
-        < events.index("allocate")
+    # O `up` não configura harness: `sync` não pode aparecer em nenhum ponto.
+    assert events == ["down", "orphans", "remote", "allocate", "remote-stop"]
+
+
+def test_up_forne_jsonc_com_comentarios_nao_bloqueia_a_alocacao(tmp_path: Path, monkeypatch):
+    """Regressão do bug do operador: `byom up` falhava em [2/5] com `opencode.jsonc`.
+
+    Máquinas cujo OpenCode global é JSONC (comentários) recebiam
+    "Could not configure OpenCode before allocating the GPU" e nenhuma GPU era
+    alocada. O `up` não toca mais em OpenCode/dsh nem em harness_state: o
+    arquivo precisa sair byte-idêntico e os módulos de sync não podem ser
+    chamados.
+    """
+    monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
+    monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+    cfg = config.Config()
+    config.apply_profile(cfg, "qwen3.8-27b-256k")
+    config.save_config(cfg)
+
+    # O autouse `isolated_home` muda HOME para um diretório vazio sem
+    # XDG_CONFIG_HOME: é exatamente o caminho que opencode.config_path() resolve.
+    pasta = Path(opencode.config_path()).parent
+    pasta.mkdir(parents=True, exist_ok=True)
+    jsonc = pasta / "opencode.jsonc"
+    original = (
+        '{\n  // comentário do operador\n  "$schema": "https://opencode.ai/config.json",\n'
+        '  "model": "antigo/modelo"\n}\n'
     )
+    jsonc.write_text(original, encoding="utf-8")
+    assert opencode.config_path() == jsonc
+
+    def proibido(*args, **kwargs):  # pragma: no cover - o up não pode chamar isto
+        raise AssertionError("o up não deve configurar o harness")
+
+    monkeypatch.setattr(opencode, "sync_config", proibido)
+    monkeypatch.setattr(dsh, "sync_config", proibido)
+    monkeypatch.setattr(cli, "_check_orphans", lambda: None)
+    monkeypatch.setattr(cli.colab, "new", lambda name, *a, **k: None)
+    monkeypatch.setattr(
+        cli.colab,
+        "status_line",
+        lambda name: cli.colab.SessionLine(
+            name=name, endpoint="m-s-abc", hardware="A100", shape="HIGH_MEM", variant="GPU"
+        ),
+    )
+    monkeypatch.setattr(cli, "_bootstrap_worker", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_register_daemon", lambda *a, **k: None)
+    monkeypatch.setattr(
+        cli, "_wait_ready", lambda *a, **k: {"worker": {"state": "ready"}}
+    )
+    monkeypatch.setattr(cli.remote, "Remote", _FakeRemote)
+
+    result = CliRunner().invoke(cli.app, ["up"])
+
+    assert result.exit_code == 0, result.output
+    assert "Worker ready" in result.output
+    assert "Could not configure OpenCode" not in result.output
+    assert jsonc.read_bytes() == original.encode("utf-8")
+    # O up também não cria o registro que o `down` restauraria.
+    assert not harness_state.state_path().exists()
 
 
 def test_up_force_aborts_if_shutdown_cannot_be_confirmed(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
     config.save_config(config.Config())
     _save_active_state()
-    sync_called = False
     allocated = False
 
     def fail_down(_cfg, *, quiet=False):
         return False
-
-    def sync(*args, **kwargs):
-        nonlocal sync_called
-        sync_called = True
-        return opencode.SyncResult(tmp_path / "opencode.json", "byom/model", False)
 
     def allocate(*args, **kwargs):
         nonlocal allocated
         allocated = True
 
     monkeypatch.setattr(cli, "_down", fail_down)
-    monkeypatch.setattr(cli.opencode, "sync_config", sync)
     monkeypatch.setattr(cli.colab, "new", allocate)
 
     result = CliRunner().invoke(cli.app, ["up", "--force"])
 
     assert result.exit_code == 1
     assert "no new session was created" in result.output
-    assert sync_called is False
     assert allocated is False
 
 
@@ -107,7 +156,6 @@ def test_up_force_aborts_if_orphan_assignment_remains(tmp_path: Path, monkeypatc
     monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
     config.save_config(config.Config())
     _save_active_state()
-    sync_called = False
     allocated = False
 
     def down(_cfg, *, quiet=False):
@@ -125,25 +173,18 @@ def test_up_force_aborts_if_orphan_assignment_remains(tmp_path: Path, monkeypatc
             )
         ]
 
-    def sync(*args, **kwargs):
-        nonlocal sync_called
-        sync_called = True
-        return opencode.SyncResult(tmp_path / "opencode.json", "byom/model", False)
-
     def allocate(*args, **kwargs):
         nonlocal allocated
         allocated = True
 
     monkeypatch.setattr(cli, "_down", down)
     monkeypatch.setattr(cli.colab, "unregistered_sessions", unregistered_sessions)
-    monkeypatch.setattr(cli.opencode, "sync_config", sync)
     monkeypatch.setattr(cli.colab, "new", allocate)
 
     result = CliRunner().invoke(cli.app, ["up", "--force"])
 
     assert result.exit_code == 1
     assert "orphan-endpoint" in result.output
-    assert sync_called is False
     assert allocated is False
 
 
@@ -199,25 +240,17 @@ def test_up_sem_force_bloqueia_orfao_antes_de_alocar(tmp_path: Path, monkeypatch
     )
     monkeypatch.setattr(cli.colab, "unregistered_sessions", lambda known=None: [orphan])
     allocated = False
-    synced = False
 
     def allocate(*args, **kwargs):
         nonlocal allocated
         allocated = True
 
-    def sync(*args, **kwargs):
-        nonlocal synced
-        synced = True
-        return opencode.SyncResult(tmp_path / "opencode.json", "byom/model", False)
-
     monkeypatch.setattr(cli.colab, "new", allocate)
-    monkeypatch.setattr(cli.opencode, "sync_config", sync)
 
     result = CliRunner().invoke(cli.app, ["up"])
 
     assert result.exit_code == 1
     assert "orphan-endpoint" in result.output
-    assert synced is False
     assert allocated is False
 
 
@@ -281,7 +314,6 @@ def test_up_registra_estado_antes_do_status_e_encerra_pela_sessao(tmp_path, monk
         eventos.append("bootstrap")
         raise RuntimeError("falha simulada depois da alocação")
 
-    monkeypatch.setattr(cli, "_sync_external_configs", lambda *a, **k: None)
     monkeypatch.setattr(cli, "_check_orphans", lambda: None)
     monkeypatch.setattr(cli.colab, "new", allocate)
     monkeypatch.setattr(cli.colab, "status_line", status_quebrado)
@@ -311,7 +343,6 @@ def test_up_encerra_pela_sessao_quando_interrompido(tmp_path, monkeypatch):
     def bootstrap(*args, **kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "_sync_external_configs", lambda *a, **k: None)
     monkeypatch.setattr(cli, "_check_orphans", lambda: None)
     monkeypatch.setattr(cli.colab, "new", lambda name, *a, **k: None)
     monkeypatch.setattr(

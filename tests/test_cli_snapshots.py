@@ -503,6 +503,7 @@ def test_snapshot_cli_status_e_down(monkeypatch):
     assert res_down_active.output == (
         "Stopping session 'byom-1234abcd'\n"
         "Warning: nothing recorded to restore; the harness default may still point to this "
-        "byom endpoint (run `byom up` then `byom down`, or fix it by hand)\n"
+        "byom endpoint (apply the harness from the TUI Harness screen, which records the "
+        "previous defaults, or fix it by hand)\n"
         "Stopped (confirmed by Colab)\n"
     )

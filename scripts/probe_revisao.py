@@ -442,7 +442,6 @@ def probe_up_failure() -> None:
             def run(self, *a, **k):
                 return remote.RemoteResult(returncode=0, output="")
 
-        cli._sync_external_configs = lambda *a, **k: None
         cli._check_orphans = lambda: None
         # A validação real da chave abortaria o up antes do daemon; esta sonda
         # isola o teardown, então a checagem é neutralizada como nos testes.
