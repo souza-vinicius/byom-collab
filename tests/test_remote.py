@@ -253,7 +253,8 @@ def test_stop_stops_and_removes_the_socket(cfg, fake_ssh):
 
 def test_stop_without_master_is_noop(cfg, fake_ssh):
     build(cfg).stop()
-    assert fake_ssh.calls == []
+    # O scan de processos (`ps`) é permitido; nenhum `ssh` pode ser chamado.
+    assert [call for call in fake_ssh.calls if call["command"][0] == "ssh"] == []
 
 
 # -- teardown do master órfão (porta do túnel presa) -------------------------

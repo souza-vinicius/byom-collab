@@ -47,6 +47,15 @@ READINESS_POLL_S = 2.0
 REAPER_INTERVAL_S = 5.0
 CANCEL_GRACE_S = 30.0
 
+#: Teto do warmup multi-token do llama-cpp. A compilação PTX do prompt na T4
+#: levou ~5 min em sessão real; 420 s dão folga sem abrir um espera sem fim
+#: (era `timeout=None`, e um runtime que aceita `/v1/models` mas nunca responde
+#: o chat travava o `[5/5]` do `byom up` até o `bootstrap_timeout_min`).
+WARMUP_TIMEOUT_S = 420.0
+#: Após esta contagem de falhas o warmup é desabilitado e o ready vem mesmo
+#: (fail-open = comportamento pré-warmup): o primeiro prompt paga o JIT.
+WARMUP_MAX_ATTEMPTS = 2
+
 #: Fallback delay after shutdown is accepted. The watchdog normally
 #: deallocates within seconds; this covers a dead watchdog cell or supervisor.
 UNASSIGN_FALLBACK_DELAY_S = 30.0
@@ -243,6 +252,9 @@ class Gateway:
     _idle_since: float = field(default_factory=time.monotonic)
     _vllm_down: bool = False
     _warmup_done: bool = False
+    _warmup_attempts: int = 0
+    _warming_up: bool = False
+    _warmup_error: str = ""
     _client: httpx.AsyncClient | None = None
     _unassign_task: asyncio.Task[Any] | None = None
 
@@ -383,10 +395,21 @@ class Gateway:
         uncompiled until the user's first message arrives (~4-5 min stall on T4).
         Only runs when `vllm_pid_file` exists so unit tests without a spawned
         runtime do not issue extra inference requests.
+
+        Bounded and fail-open: each attempt has `WARMUP_TIMEOUT_S`; after
+        `WARMUP_MAX_ATTEMPTS` failures the warmup is disabled and the model is
+        marked ready anyway (pre-warmup behavior). A runtime that answers
+        `/v1/models` but never answers the chat warmup must never stall
+        `poll_readiness` forever; the first prompt pays the JIT instead.
         """
         if self.cfg.runtime != "llama-cpp" or self._warmup_done:
             return True
         if not Path(self.cfg.vllm_pid_file).is_file():
+            return True
+        if self._warmup_attempts >= WARMUP_MAX_ATTEMPTS:
+            log.warning(
+                "llama-cpp warmup disabled after %d failed attempts", self._warmup_attempts
+            )
             return True
         log.info("Running multi-token CUDA warmup for llama-cpp before marking model ready")
         warmup_body = {
@@ -403,15 +426,30 @@ class Gateway:
             "max_tokens": 1,
             "stream": False,
         }
+        failure = ""
+        self._warming_up = True
         try:
-            response = await self.client().post("/v1/chat/completions", json=warmup_body)
-        except Exception as exc:
-            log.warning("llama-cpp multi-token warmup failed: %s", exc)
-            return False
-        if response.status_code != 200:
-            log.warning("llama-cpp multi-token warmup returned HTTP %s", response.status_code)
+            try:
+                response = await asyncio.wait_for(
+                    self.client().post("/v1/chat/completions", json=warmup_body),
+                    WARMUP_TIMEOUT_S,
+                )
+            except Exception as exc:
+                # `asyncio.TimeoutError` from `wait_for`, connect errors, etc.
+                # Diagnostics only: never log a prompt or a response body here.
+                failure = type(exc).__name__
+            else:
+                if response.status_code != 200:
+                    failure = f"HTTP {response.status_code}"
+        finally:
+            self._warming_up = False
+        if failure:
+            self._warmup_attempts += 1
+            self._warmup_error = failure
+            log.warning("llama-cpp multi-token warmup failed (%s)", failure)
             return False
         self._warmup_done = True
+        self._warmup_error = ""
         log.info("llama-cpp multi-token warmup completed")
         return True
 
@@ -540,6 +578,8 @@ class Gateway:
             "shutting_down": self._shutting_down,
             "shutdown_reason": self._shutdown_reason,
             "vllm_down": self._vllm_down,
+            "warming_up": self._warming_up,
+            "warmup_error": self._warmup_error or None,
         }
 
 
