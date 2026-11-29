@@ -4,7 +4,7 @@ title: Troubleshooting the Worker Session
 description: Symptom to cause to action for the failures seen while bringing a session up: silent runtime exit, missing CUDA libraries, unsupported PTX, a worker stuck initializing, a tunnel that drops right after up, and Colab allocation refusals.
 tags: [troubleshooting, runbook, bootstrap, cuda, gateway, tunnel, colab]
 status: stable
-generated: { by: opencode/deepseek-v4.1-flash, at: 2026-11-28T20:47:00Z }
+generated: { by: opencode/qwen3.8-flash, at: 2026-11-29T15:30:00Z }
 sources:
   - id: bootstrap
     resource: /worker/bootstrap.sh
@@ -33,6 +33,13 @@ sources:
 
 Start with `byom status`. It separates the three independent layers: the worker
 state the proxy got from the gateway, the tunnel, and the watchdog.
+
+When `byom up` looks stuck, the first place to look is
+`~/.config/byom/logs/last-up.log`: the CLI tees every line it prints there
+(step markers and readiness heartbeats, which stay silent in the default mode;
+the file is truncated on each run). Re-running `byom up --verbose` (`-v`) echoes
+the remote `bootstrap.sh` output and the heartbeats live, and a failure tail of
+the last 18 bootstrap lines is printed before `Failed:` in any mode.
 
 ## Reading the VM logs without taking the SSH slot
 

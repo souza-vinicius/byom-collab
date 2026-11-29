@@ -93,6 +93,9 @@ uv run byom uninstall                              # remove apenas o diretório 
   selecionada (ele nunca aloca uma GPU diferente).
 * `byom up --force` encerra a sessão anterior antes de criar uma nova (o modelo
   é carregado do zero).
+* `byom up --verbose` (`-v`) ecoa em tempo real a saída remota do bootstrap e o
+  heartbeat de espera da API; em qualquer modo o `up` transcreve tudo o que
+  imprime para `~/.config/byom/logs/last-up.log`. Ex.: `byom up --verbose`.
 
 ### Chat no terminal (`byom setup`, `byom chat` e `byom uninstall`)
 

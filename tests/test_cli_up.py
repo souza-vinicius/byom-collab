@@ -478,7 +478,13 @@ class _StreamingRemote:
 
 
 def _prepara_up_com_remote(
-    monkeypatch, tmp_path: Path, linhas, *, falhar_com: str | None = None, wait_ready=None
+    monkeypatch,
+    tmp_path: Path,
+    linhas,
+    *,
+    falhar_com: str | None = None,
+    wait_ready=None,
+    stub_wait_ready: bool = True,
 ):
     """Instala os stubs mínimos para o `up` atravessar o bootstrap real."""
     monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
@@ -504,9 +510,10 @@ def _prepara_up_com_remote(
         return remoto
 
     monkeypatch.setattr(cli.remote, "Remote", fabrica)
-    monkeypatch.setattr(
-        cli, "_wait_ready", wait_ready or (lambda *a, **k: {"worker": {"state": "ready"}})
-    )
+    if stub_wait_ready:
+        monkeypatch.setattr(
+            cli, "_wait_ready", wait_ready or (lambda *a, **k: {"worker": {"state": "ready"}})
+        )
     return criados
 
 
@@ -615,7 +622,7 @@ def test_up_modo_padrao_heartbeat_so_no_tee_e_aviso_lento_uma_vez(
         return {"worker": {"state": "initializing"}}
 
     monkeypatch.setattr(cli, "_daemon_status", status)
-    _prepara_up_com_remote(monkeypatch, tmp_path, [])
+    _prepara_up_com_remote(monkeypatch, tmp_path, [], stub_wait_ready=False)
 
     resultado = CliRunner().invoke(cli.app, ["up"])
 

@@ -355,7 +355,9 @@ def test_wait_ready_heartbeat_recebe_elapsed_tentativa_e_status(monkeypatch):
     monkeypatch.setattr(cli.time, "sleep", lambda _s: setattr(relogio, "t", relogio.t + 3.0))
     monkeypatch.setattr(cli, "READY_POLL_S", 0)
     monkeypatch.setattr(
-        cli, "_daemon_status", lambda cfg_, expected_session=None: {"worker": {"state": "initializing"}}
+        cli,
+        "_daemon_status",
+        lambda cfg_, expected_session=None: {"worker": {"state": "initializing"}},
     )
     chamadas: list[tuple] = []
 
@@ -381,7 +383,9 @@ def test_wait_ready_on_slow_cruza_180s_uma_vez_e_repete_a_cada_300(monkeypatch):
     monkeypatch.setattr(cli.time, "sleep", lambda _s: setattr(relogio, "t", relogio.t + 100.0))
     monkeypatch.setattr(cli, "READY_POLL_S", 0)
     monkeypatch.setattr(
-        cli, "_daemon_status", lambda cfg_, expected_session=None: {"worker": {"state": "initializing"}}
+        cli,
+        "_daemon_status",
+        lambda cfg_, expected_session=None: {"worker": {"state": "initializing"}},
     )
     lentos: list[tuple] = []
 
