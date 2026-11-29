@@ -436,9 +436,11 @@ BOOTSTRAP_LINHAS = [f"linha-{n:02d}" for n in range(1, 26)]
 class _StreamingRemote:
     """`Remote` fake que chama `on_line` como o ramo de streaming faria.
 
-    Registra o kwargs `on_line` de cada `run` para congelar qual caminho foi
-    usado: o bootstrap.sh sempre ecoa via collector interno; os demais comandos
-    (upload, `test -f`) seguem o caminho de captura.
+    Registra os kwargs `on_line`/`check` de cada `run` para congelar qual
+    caminho foi usado: só `--verbose` liga o eco no bootstrap.sh; o modo
+    padrão mantém a captura (`on_line=None`, `check=False` com a réplica de
+    exceção na produção). Os demais comandos (upload, `test -f`) seguem o
+    caminho de captura.
     """
 
     def __init__(self, session, cfg, linhas, *, falhar_com: str | None = None):
@@ -464,17 +466,20 @@ class _StreamingRemote:
         return None
 
     def run(self, command, *, timeout=120.0, check=True, on_line=None):
-        self.runs.append({"command": command, "timeout": timeout, "on_line": on_line})
+        self.runs.append(
+            {"command": command, "timeout": timeout, "on_line": on_line, "check": check}
+        )
         if "bootstrap.sh" not in command:
             return cli.remote.RemoteResult(returncode=0, output="")
         for linha in self.linhas:
             if on_line is not None:
                 on_line(linha)
+        output = "".join(f"{linha}\n" for linha in self.linhas)
         if self.falhar_com is not None:
-            raise cli.remote.RemoteError(self.falhar_com)
-        return cli.remote.RemoteResult(
-            returncode=0, output="".join(f"{linha}\n" for linha in self.linhas)
-        )
+            if check:
+                raise cli.remote.RemoteError(self.falhar_com)
+            return cli.remote.RemoteResult(returncode=7, output=output)
+        return cli.remote.RemoteResult(returncode=0, output=output)
 
 
 def _prepara_up_com_remote(
@@ -543,10 +548,10 @@ def test_up_verbose_ecoa_bootstrap_em_tempo_real_e_tee_registra_as_etapas(
     assert "linha-01" in conteudo
 
 
-def test_up_sem_verbose_eco_zero_mas_tee_escrito_e_streaming_ativo(
+def test_up_sem_verbose_eco_zero_tee_escrito_e_captura_preservada(
     tmp_path: Path, monkeypatch
 ):
-    """Padrão: nenhum eco extra no stdout, o tee é gravado e o tail de 1 linha fica."""
+    """Padrão: nenhum eco extra, o tee é gravado e o bootstrap usa o caminho de captura."""
     monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
     criados = _prepara_up_com_remote(
         monkeypatch, tmp_path, ["linha-01", "linha-02", "linha-03"]
@@ -560,9 +565,11 @@ def test_up_sem_verbose_eco_zero_mas_tee_escrito_e_streaming_ativo(
     assert "linha-02" not in resultado.output
     # ...mas a única linha final de contexto continua sendo a mesma de hoje.
     assert "  linha-03" in resultado.output
-    # O collector interno alimenta o tail de falha: o streaming é sempre ligado
-    # para o bootstrap.sh (o comando, o timeout e a mensagem não mudam).
-    assert criados[0].runs[-1]["on_line"] is not None
+    # O caminho de leitura do bootstrap no modo padrão é o de sempre:
+    # `on_line=None` e o timeout original.
+    bootstrap = [r for r in criados[0].runs if "bootstrap.sh" in r["command"]]
+    assert bootstrap[-1]["on_line"] is None
+    assert bootstrap[-1]["timeout"] == 3600
 
     tee = tmp_path / "byom" / "logs" / "last-up.log"
     assert tee.exists()
@@ -593,7 +600,9 @@ def test_up_falha_do_bootstrap_imprime_as_dezoito_ultimas_linhas(
     assert len(tail) == 18
     assert tail[0] == "  linha-08"
     assert tail[-1] == "  linha-25"
-    assert "linha-01" not in resultado.output
+    # Nenhuma linha 1 ecoada com prefixo de etapa; ela só pode aparecer dentro
+    # da mensagem "Failed:" (tail original do Remote.run, intacto desde sempre).
+    assert "  linha-01" not in resultado.output
     # A linha de contexto existente ("Failed:") continua lá, inalterada.
     assert "Failed: Remote command failed (exit code 7)" in resultado.output
     assert "What to do:" in resultado.output

@@ -871,11 +871,11 @@ def _bootstrap_worker(
 ) -> None:
     """Verify hardware, upload the worker bundle and start it on the VM.
 
-    O `bootstrap.sh` roda com um collector de `on_line` (mesmo comando, mesmo
-    timeout, mesmas mensagens de erro): em `--verbose` ele encaminha as linhas
-    ao eco, e em qualquer modo a falha ganha o tail das últimas
-    `BOOTSTRAP_TAIL_LINES` linhas em vez de silêncio. O upload (`input_bytes`)
-    não precisa de eco e segue o caminho de captura.
+    Em `--verbose` o `bootstrap.sh` roda com eco linha a linha (`on_line`);
+    sem ele o comando segue exatamente o caminho de captura de sempre. A
+    falha imprime as últimas `BOOTSTRAP_TAIL_LINES` linhas do output em ambos
+    os modos — o tail vem do próprio `RemoteResult`, não do streaming. O
+    upload (`input_bytes`) nunca ecoa e segue o caminho de captura.
     """
     hardware = client.gpu_name()
     if not _hardware_matches(cfg.gpu, hardware):
@@ -891,26 +891,31 @@ def _bootstrap_worker(
         client.upload(tarball, REMOTE_TARBALL)
 
         _say(f"Running bootstrap (installing dependencies and starting {cfg.runtime})")
-        linhas_vistas: list[str] = []
-
-        def _coletor(linha: str) -> None:
-            linhas_vistas.append(linha)
-            if on_line is not None:
-                on_line(linha)
-
         max_attempts = 3
         for attempt in range(1, max_attempts + 1):
+            saida_tentativa = ""
             try:
                 result = client.run(
                     f"mkdir -p /content/byom && tar xzf {REMOTE_TARBALL} -C /content/byom "
                     "&& bash /content/byom/bootstrap.sh",
                     timeout=3600,
-                    on_line=_coletor,
+                    check=False,
+                    on_line=on_line,
                 )
+                saida_tentativa = result.output
+                if not result.ok:
+                    # Réplica byte a byte da exceção que `check=True` levanta:
+                    # o tail de falha abaixo e o `Failed:` da transação veem o
+                    # mesmo texto de hoje.
+                    raise remote.RemoteError(
+                        f"Remote command failed (exit code {result.returncode}): "
+                        f"{colab.tail(result.output)}"
+                    )
                 break
             except remote.RemoteError as exc:
                 if not _is_transient_ssh_drop(exc, client) or attempt >= max_attempts:
-                    for linha in [ln for ln in linhas_vistas if ln.strip()][
+                    origem = saida_tentativa or str(exc)
+                    for linha in [ln for ln in origem.splitlines() if ln.strip()][
                         -BOOTSTRAP_TAIL_LINES:
                     ]:
                         _say(f"  {linha}")
