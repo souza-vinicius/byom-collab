@@ -81,6 +81,27 @@ def test_base_command_creates_the_config_directory(monkeypatch):
     assert target.is_dir()
 
 
+def test_run_forca_pythonunbuffered_no_ambiente_do_subprocesso(monkeypatch):
+    """Saída do CLI filho chega sem atraso de buffer: só isso, o resto é o env de sempre."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("BYOM_COLAB_BIN", "/usr/local/bin/colab")
+    capturado: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        capturado["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(colab.subprocess, "run", fake_run)
+
+    colab.run(["sessions"])
+
+    env = capturado["kwargs"]["env"]
+    assert env["PYTHONUNBUFFERED"] == "1"
+    # O env de protocolo existente continua intacto.
+    assert env["COLAB_CLI_REQUEST_TIMEOUT"] == "60"
+
+
 ORPHAN_OUTPUT = (
     "[?] m-s-usc1c8-35ulubuesk9zn | Hardware: CPU | Shape: Standard | Variant: DEFAULT\n"
 )

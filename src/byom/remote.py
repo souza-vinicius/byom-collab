@@ -20,9 +20,11 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import queue
 import shlex
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -500,15 +502,26 @@ class Remote:
         timeout: float = DEFAULT_TIMEOUT_S,
         check: bool = True,
         input_bytes: bytes | None = None,
+        on_line: Callable[[str], None] | None = None,
     ) -> RemoteResult:
         """Run a shell command on the VM.
 
         Commands that leave background processes must redirect their output
         (`>/path/log 2>&1 </dev/null &`): a process inheriting the channel
         output keeps the connection open, and only the timeout ends the wait.
+
+        `on_line` (ignored when `input_bytes` is set, e.g. uploads) switches
+        this command to line-by-line reading so a UI can echo the output while
+        it runs — the reason the branch exists: `byom up --verbose` shows
+        `bootstrap.sh` live without changing the command, the args, the
+        timeout or any failure text. Without `on_line` the capture path below
+        runs exactly as before.
         """
         if not self.alive():
             raise RemoteError("SSH connection to the VM is not active")
+
+        if on_line is not None and input_bytes is None:
+            return self._run_streaming(command, timeout=timeout, check=check, on_line=on_line)
 
         kwargs: dict[str, object] = {}
         if input_bytes is None:
@@ -528,6 +541,79 @@ class Remote:
             raise RemoteError(f"`{command}` timed out on the VM after {int(timeout)}s") from exc
 
         output = (proc.stdout + proc.stderr).decode(errors="replace")
+        result = RemoteResult(returncode=proc.returncode, output=output)
+        if check and not result.ok:
+            raise RemoteError(
+                f"Remote command failed (exit code {result.returncode}): {colab.tail(output)}"
+            )
+        return result
+
+    def _run_streaming(
+        self,
+        command: str,
+        *,
+        timeout: float,
+        check: bool,
+        on_line: Callable[[str], None],
+    ) -> RemoteResult:
+        """Same command, same texts: only the local read of the output changes.
+
+        Echoes each line through `on_line` and accumulates the identical
+        `RemoteResult`. A reader thread parks on `readline` so the deadline
+        stays enforceable while the channel is silent; on expiry the process
+        is killed and the `RemoteError` message is byte-identical to the
+        capture path's.
+        """
+        proc = subprocess.Popen(
+            self.client_command(command),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            errors="replace",
+        )
+        filas: queue.Queue[str | None] = queue.Queue()
+
+        def _leitor() -> None:
+            try:
+                while True:
+                    linha = proc.stdout.readline()
+                    if not linha:
+                        break
+                    filas.put(linha)
+            finally:
+                filas.put(None)  # sentinela de EOF
+
+        thread = threading.Thread(target=_leitor, daemon=True)
+        thread.start()
+        partes: list[str] = []
+
+        def _estourou() -> RemoteError:
+            proc.kill()
+            proc.wait()
+            return RemoteError(f"`{command}` timed out on the VM after {int(timeout)}s")
+
+        deadline = time.monotonic() + timeout
+        while True:
+            restante = deadline - time.monotonic()
+            if restante <= 0:
+                raise _estourou()
+            try:
+                linha = filas.get(timeout=restante)
+            except queue.Empty:
+                raise _estourou() from None
+            if linha is None:
+                break
+            partes.append(linha)
+            on_line(linha.rstrip("\n"))
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise _estourou() from None
+        thread.join(timeout=1.0)
+
+        output = "".join(partes)
         result = RemoteResult(returncode=proc.returncode, output=output)
         if check and not result.ok:
             raise RemoteError(

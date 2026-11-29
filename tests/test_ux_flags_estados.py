@@ -50,7 +50,9 @@ def test_chat_flag_model_chega_no_argv_do_llm(tmp_path, monkeypatch):
 def test_up_encaminha_flags_de_config_externa_nao_existem_mais(tmp_path, monkeypatch):
     config.save_config(config.Config())
     recebido: list[tuple[bool]] = []
-    monkeypatch.setattr(cli, "_run_up", lambda cfg, force: recebido.append((force,)))
+    monkeypatch.setattr(
+        cli, "_run_up", lambda cfg, force, verbose=False: recebido.append((force,))
+    )
 
     res = runner.invoke(cli.app, ["up", "--force"])
 

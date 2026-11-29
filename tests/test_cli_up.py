@@ -427,3 +427,221 @@ def test_up_concorrente_aborta_antes_de_alocar(tmp_path, monkeypatch):
     assert resultado.exit_code != 0
     assert "já existe um up em andamento" in resultado.output
     assert alocou == []
+
+
+# -- observabilidade do `up`: --verbose, tee last-up, eco e tail de falha ------
+BOOTSTRAP_LINHAS = [f"linha-{n:02d}" for n in range(1, 26)]
+
+
+class _StreamingRemote:
+    """`Remote` fake que chama `on_line` como o ramo de streaming faria.
+
+    Registra os kwargs `on_line`/`check` de cada `run` para congelar qual
+    caminho foi usado: só `--verbose` liga o eco no bootstrap.sh; o modo
+    padrão mantém a captura (`on_line=None`, `check=False` com a réplica de
+    exceção na produção). Os demais comandos (upload, `test -f`) seguem o
+    caminho de captura.
+    """
+
+    def __init__(self, session, cfg, linhas, *, falhar_com: str | None = None):
+        self.session = session
+        self.cfg = cfg
+        self.linhas = list(linhas)
+        self.falhar_com = falhar_com
+        self.runs: list[dict] = []
+
+    def start(self, forwards=(), on_progress=None):
+        return None
+
+    def stop(self):
+        return None
+
+    def alive(self) -> bool:
+        return True
+
+    def gpu_name(self) -> str:
+        return self.cfg.gpu
+
+    def upload(self, *args, **kwargs):
+        return None
+
+    def run(self, command, *, timeout=120.0, check=True, on_line=None):
+        self.runs.append(
+            {"command": command, "timeout": timeout, "on_line": on_line, "check": check}
+        )
+        if "bootstrap.sh" not in command:
+            return cli.remote.RemoteResult(returncode=0, output="")
+        for linha in self.linhas:
+            if on_line is not None:
+                on_line(linha)
+        output = "".join(f"{linha}\n" for linha in self.linhas)
+        if self.falhar_com is not None:
+            if check:
+                raise cli.remote.RemoteError(self.falhar_com)
+            return cli.remote.RemoteResult(returncode=7, output=output)
+        return cli.remote.RemoteResult(returncode=0, output=output)
+
+
+def _prepara_up_com_remote(
+    monkeypatch,
+    tmp_path: Path,
+    linhas,
+    *,
+    falhar_com: str | None = None,
+    wait_ready=None,
+    stub_wait_ready: bool = True,
+):
+    """Instala os stubs mínimos para o `up` atravessar o bootstrap real."""
+    monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
+    cfg = config.Config()
+    config.save_config(cfg)
+    monkeypatch.setattr(cli, "_check_orphans", lambda: None)
+    monkeypatch.setattr(cli.colab, "new", lambda name, *a, **k: None)
+    monkeypatch.setattr(
+        cli.colab,
+        "status_line",
+        lambda name: cli.colab.SessionLine(
+            name=name, endpoint="m-s-abc", hardware=cfg.gpu, shape="STANDARD", variant="GPU"
+        ),
+    )
+    monkeypatch.setattr(cli.colab, "stop", lambda name: None)
+    monkeypatch.setattr(cli.colab, "is_allocated", lambda name, endpoint="": False)
+    monkeypatch.setattr(cli, "_register_daemon", lambda cfg_, state: None)
+    criados: list[_StreamingRemote] = []
+
+    def fabrica(session, cfg):
+        remoto = _StreamingRemote(session, cfg, linhas, falhar_com=falhar_com)
+        criados.append(remoto)
+        return remoto
+
+    monkeypatch.setattr(cli.remote, "Remote", fabrica)
+    if stub_wait_ready:
+        monkeypatch.setattr(
+            cli, "_wait_ready", wait_ready or (lambda *a, **k: {"worker": {"state": "ready"}})
+        )
+    return criados
+
+
+def test_up_verbose_ecoa_bootstrap_em_tempo_real_e_tee_registra_as_etapas(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
+    criados = _prepara_up_com_remote(
+        monkeypatch, tmp_path, ["linha-01", "linha-02", "linha-03"]
+    )
+
+    resultado = CliRunner().invoke(cli.app, ["up", "--verbose"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert "Worker ready" in resultado.output
+    # Eco do bootstrap com prefixo de 2 espaços, em tempo real.
+    assert "  linha-01" in resultado.output
+    assert "  linha-02" in resultado.output
+    assert "  linha-03" in resultado.output
+    assert criados[0].runs[-1]["on_line"] is not None
+
+    tee = tmp_path / "byom" / "logs" / "last-up.log"
+    assert tee.exists()
+    conteudo = tee.read_text(encoding="utf-8")
+    assert "[1/5]" in conteudo
+    assert "[5/5]" in conteudo
+    assert "linha-01" in conteudo
+
+
+def test_up_sem_verbose_eco_zero_tee_escrito_e_captura_preservada(
+    tmp_path: Path, monkeypatch
+):
+    """Padrão: nenhum eco extra, o tee é gravado e o bootstrap usa o caminho de captura."""
+    monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
+    criados = _prepara_up_com_remote(
+        monkeypatch, tmp_path, ["linha-01", "linha-02", "linha-03"]
+    )
+
+    resultado = CliRunner().invoke(cli.app, ["up"])
+
+    assert resultado.exit_code == 0, resultado.output
+    # O eco não pode aparecer no modo padrão...
+    assert "linha-01" not in resultado.output
+    assert "linha-02" not in resultado.output
+    # ...mas a única linha final de contexto continua sendo a mesma de hoje.
+    assert "  linha-03" in resultado.output
+    # O caminho de leitura do bootstrap no modo padrão é o de sempre:
+    # `on_line=None` e o timeout original.
+    bootstrap = [r for r in criados[0].runs if "bootstrap.sh" in r["command"]]
+    assert bootstrap[-1]["on_line"] is None
+    assert bootstrap[-1]["timeout"] == 3600
+
+    tee = tmp_path / "byom" / "logs" / "last-up.log"
+    assert tee.exists()
+    assert tee.stat().st_mode & 0o777 == 0o600
+    conteudo = tee.read_text(encoding="utf-8")
+    assert "[1/5]" in conteudo
+    assert "Worker ready" in conteudo
+    assert "linha-03" in conteudo
+
+
+def test_up_falha_do_bootstrap_imprime_as_dezoito_ultimas_linhas(
+    tmp_path: Path, monkeypatch
+):
+    """25 linhas no ar → as 18 últimas aparecem prefixadas; a linha 1 fica de fora."""
+    monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
+    _prepara_up_com_remote(
+        monkeypatch,
+        tmp_path,
+        BOOTSTRAP_LINHAS,
+        falhar_com="Remote command failed (exit code 7): linha-25",
+    )
+
+    resultado = CliRunner().invoke(cli.app, ["up"])
+
+    assert resultado.exit_code == 1
+    tail = [ln for ln in resultado.output.splitlines() if ln.startswith("  linha-")]
+    assert 10 <= len(tail) <= 18
+    assert len(tail) == 18
+    assert tail[0] == "  linha-08"
+    assert tail[-1] == "  linha-25"
+    # Nenhuma linha 1 ecoada com prefixo de etapa; ela só pode aparecer dentro
+    # da mensagem "Failed:" (tail original do Remote.run, intacto desde sempre).
+    assert "  linha-01" not in resultado.output
+    # A linha de contexto existente ("Failed:") continua lá, inalterada.
+    assert "Failed: Remote command failed (exit code 7)" in resultado.output
+    assert "What to do:" in resultado.output
+
+
+def test_up_modo_padrao_heartbeat_so_no_tee_e_aviso_lento_uma_vez(
+    tmp_path: Path, monkeypatch
+):
+    """Relógio falso atravessa os 180 s: um aviso no stdout, heartbeats só no tee."""
+    monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
+
+    class Relogio:
+        def __init__(self) -> None:
+            self.t = 1000.0
+
+        def monotonic(self) -> float:
+            return self.t
+
+    relogio = Relogio()
+    monkeypatch.setattr(cli.time, "monotonic", relogio.monotonic)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: setattr(relogio, "t", relogio.t + 100.0))
+
+    def status(cfg_, expected_session=None):
+        if relogio.t - 1000.0 >= 250.0:
+            return {"worker": {"state": "ready"}}
+        return {"worker": {"state": "initializing"}}
+
+    monkeypatch.setattr(cli, "_daemon_status", status)
+    _prepara_up_com_remote(monkeypatch, tmp_path, [], stub_wait_ready=False)
+
+    resultado = CliRunner().invoke(cli.app, ["up"])
+
+    assert resultado.exit_code == 0, resultado.output
+    assert resultado.output.count("demorando mais que o esperado") == 1
+    assert "Aguardando há 3 min" in resultado.output
+    assert "não interrompendo" in resultado.output
+    # Heartbeat não ecoa no modo padrão...
+    assert "aguardando API (tentativa" not in resultado.output
+    # ...mas ambos os modos registram no tee.
+    tee = tmp_path / "byom" / "logs" / "last-up.log"
+    conteudo = tee.read_text(encoding="utf-8")
+    assert "aguardando API (tentativa" in conteudo

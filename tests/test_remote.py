@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -482,3 +483,137 @@ def test_tunel_tem_socket_de_controle_proprio(cfg):
     assert socket_do_tunel != build(cfg).socket
     # O master do `up` continua no socket curto de sempre.
     assert build(cfg).socket.name == "cm-byom-x.sock"
+
+
+# -- streaming com on_line (eco do bootstrap sem tocar o protocolo) ----------
+class FakePopenStream:
+    """`Popen` fake whose `stdout.readline` is controlled by the test.
+
+    `stalled=True` simulates the silent channel that holds the output open:
+    the reader blocks until `kill()` releases it, which is how the deadline
+    has to behave without a real process.
+    """
+
+    def __init__(self, lines, *, returncode: int = 0, stalled: bool = False) -> None:
+        self._lines = list(lines)
+        self._stalled = stalled
+        self._solto = threading.Event()
+        self.stdout = self
+        self.returncode = returncode
+        self.killed = False
+        self.waited = False
+
+    def readline(self) -> str:
+        if self._lines:
+            return self._lines.pop(0)
+        if self._stalled:
+            self._solto.wait()
+        return ""
+
+    def kill(self) -> None:
+        self.killed = True
+        self._solto.set()
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waited = True
+        return self.returncode
+
+
+def _patch_popen(monkeypatch, proc: FakePopenStream) -> list[dict]:
+    chamadas: list[dict] = []
+
+    def factory(command, **kwargs):
+        chamadas.append({"command": command, "kwargs": kwargs})
+        return proc
+
+    monkeypatch.setattr(remote.subprocess, "Popen", factory)
+    return chamadas
+
+
+def test_on_line_recebe_cada_linha_na_ordem_e_o_output_igual_ao_capture(cfg, fake_ssh, monkeypatch):
+    """Streaming gives the same `RemoteResult` as `capture_output` for one stream."""
+    client = live(cfg, fake_ssh)
+    proc = FakePopenStream(["a\n", "b\n", "c\n"], returncode=0)
+    chamadas = _patch_popen(monkeypatch, proc)
+    vistos: list[str] = []
+
+    resultado = client.run("bash bootstrap", on_line=vistos.append)
+
+    assert vistos == ["a", "b", "c"]
+    assert resultado.output == "a\nb\nc\n"
+    assert resultado.returncode == 0
+
+    fake_ssh.run_stdout = b"a\nb\nc\n"
+    sem_stream = client.run("bash bootstrap")
+    assert resultado.output == sem_stream.output
+    assert resultado.returncode == sem_stream.returncode
+
+    # O comando é o mesmo do caminho de captura; só a leitura local muda.
+    assert chamadas[0]["command"] == client.client_command("bash bootstrap")
+    assert chamadas[0]["kwargs"]["stdin"] is subprocess.DEVNULL
+    assert chamadas[0]["kwargs"]["stderr"] is subprocess.STDOUT
+    assert chamadas[0]["kwargs"]["text"] is True
+
+
+def test_on_line_falha_check_produz_a_mensagem_identica_ao_capture(cfg, fake_ssh, monkeypatch):
+    """A exceção de falha (check + tail) não muda entre os dois caminhos."""
+    client = live(cfg, fake_ssh)
+    proc = FakePopenStream(["boom\n"], returncode=2)
+    _patch_popen(monkeypatch, proc)
+
+    with pytest.raises(remote.RemoteError) as streamed:
+        client.run("exit 2", on_line=lambda _linha: None)
+
+    fake_ssh.run_returncode = 2
+    fake_ssh.run_stderr = b"boom\n"
+    with pytest.raises(remote.RemoteError) as captured:
+        client.run("exit 2")
+
+    assert str(streamed.value) == str(captured.value)
+    assert "exit code 2" in str(streamed.value)
+
+
+def test_timeout_no_streaming_repete_a_mensagem_atual_e_mata_o_proc(cfg, fake_ssh, monkeypatch):
+    """Canal mudo: o deadline vale, o proc é morto e o texto é o mesmo do capture."""
+    client = live(cfg, fake_ssh)
+    proc = FakePopenStream(["a\n"], stalled=True)
+    _patch_popen(monkeypatch, proc)
+    vistos: list[str] = []
+
+    with pytest.raises(remote.RemoteError) as excinfo:
+        client.run("sleep 999", timeout=0.1, on_line=vistos.append)
+
+    assert str(excinfo.value) == "`sleep 999` timed out on the VM after 0s"
+    assert vistos == ["a"]
+    assert proc.killed is True
+    assert proc.waited is True
+
+
+def test_sem_on_line_usa_subprocess_run_exatamente_como_antes(cfg, fake_ssh, monkeypatch):
+    """Não regressão: `on_line=None` jamais toca no `Popen`."""
+
+    def popen_proibido(*_args, **_kwargs):
+        raise AssertionError("sem on_line o caminho de captura não pode virar streaming")
+
+    monkeypatch.setattr(remote.subprocess, "Popen", popen_proibido)
+    client = live(cfg, fake_ssh)
+    fake_ssh.run_stdout = b"ok\n"
+
+    resultado = client.run("echo ok")
+
+    assert resultado.output == "ok\n"
+    assert fake_ssh.client_calls()  # subprocess.run usado
+
+
+def test_input_bytes_com_on_line_nunca_usa_streaming(cfg, fake_ssh, monkeypatch):
+    """Upload não precisa de eco: com `input_bytes` o caminho é o de captura."""
+
+    def popen_proibido(*_args, **_kwargs):
+        raise AssertionError("com input_bytes o streaming está proibido")
+
+    monkeypatch.setattr(remote.subprocess, "Popen", popen_proibido)
+    client = live(cfg, fake_ssh)
+
+    client.run("cat > /content/x", input_bytes=b"payload", on_line=lambda _linha: None)
+
+    assert fake_ssh.client_calls()[-1]["kwargs"]["input"] == b"payload"

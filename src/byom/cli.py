@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
@@ -15,7 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -125,8 +126,75 @@ def _hardware_matches(requested: str, hardware: str) -> bool:
     return any(name in actual for name in expected)
 
 
+#: Hook opcional de tee do `_say`: a transação do `byom up` o aponta para o
+#: gravador de `logs/last-up.log` enquanto roda e restaura no `finally`. Fora
+#: do `up` é sempre None, então todo `_say` comporta-se como hoje.
+_SAY_TEE: Callable[[str], None] | None = None
+
+
 def _say(message: str) -> None:
     typer.echo(message)
+    if _SAY_TEE is not None:
+        _SAY_TEE(message)
+
+
+@contextlib.contextmanager
+def _tee_do_up() -> Iterator[Path | None]:
+    """Transcreve todo `_say` da transação para `logs/last-up.log`.
+
+    O tee vive só dentro do `up`: truncate por execução, arquivo `0600` (o
+    log pode carregar recado de sessão) e hook restaurado no `finally`. Se a
+    abertura falhar, o `up` segue sem tee — observabilidade não pode virar a
+    fonte de uma falha nova.
+    """
+    global _SAY_TEE
+    anterior = _SAY_TEE
+    path = config.config_dir() / "logs" / "last-up.log"
+    handle: io.TextIOBase | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.fdopen(
+            os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+            "w",
+            encoding="utf-8",
+        )
+    except OSError:
+        handle = None
+
+    def _escreve(linha: str) -> None:
+        if handle is None:
+            return
+        try:
+            handle.write(f"{linha}\n")
+            handle.flush()
+        except OSError:
+            pass
+
+    _SAY_TEE = _escreve if handle is not None else None
+    try:
+        yield path if handle is not None else None
+    finally:
+        _SAY_TEE = anterior
+        if handle is not None:
+            with contextlib.suppress(OSError):
+                handle.close()
+
+
+def _mmss(segundos: float) -> str:
+    """Tempo decorrido em `mm:ss` para o heartbeat do readiness."""
+    total = int(max(0.0, segundos))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _tail_do_arquivo(path: Path | None, linhas: int) -> list[str]:
+    """Últimas linhas do arquivo do tee; vazio quando não há tee ou leitura."""
+    if path is None:
+        return []
+    try:
+        conteudo = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return conteudo.splitlines()[-linhas:]
 
 
 def _die(message: str, code: int = 1) -> NoReturn:
@@ -475,6 +543,8 @@ def _wait_ready(
     *,
     expected_session: str | None = None,
     state: config.State | None = None,
+    on_heartbeat: Callable[[float, int, str], None] | None = None,
+    on_slow: Callable[[float, str], None] | None = None,
 ) -> dict:
     """Wait for the gateway to validate the nonce and load the model.
 
@@ -482,11 +552,20 @@ def _wait_ready(
     há mais o que esperar: o daemon registrado morreu, o status parou de
     responder ou o worker já se declarou indisponível por um motivo terminal
     (túnel com falha permanente, watchdog desistente).
+
+    `on_heartbeat(elapsed, tentativa, status)` e `on_slow(elapsed, status)` são
+    leitura pura: não alteram condição de saída, intervalo nem os aborts. O
+    heartbeat marca cada iteração com payload; o aviso lento dispara ao cruzar
+    `SLOW_FIRST_S` e repete a cada `SLOW_REPEAT_S`.
     """
+    inicio = time.monotonic()
     deadline = time.monotonic() + timeout_s
     last = ""
     silences = 0
+    iteracoes = 0
+    proxima_lentidao = SLOW_FIRST_S
     while time.monotonic() < deadline:
+        iteracoes += 1
         if (
             state is not None
             and state.daemon_pid
@@ -539,6 +618,13 @@ def _wait_ready(
             if current != last:
                 _say(f"  Worker {current}")
                 last = current
+            decorrido = time.monotonic() - inicio
+            if on_heartbeat is not None:
+                tentativa = round(decorrido / READY_POLL_S) if READY_POLL_S > 0 else iteracoes
+                on_heartbeat(decorrido, max(1, tentativa), current)
+            if on_slow is not None and decorrido >= proxima_lentidao:
+                proxima_lentidao += SLOW_REPEAT_S
+                on_slow(decorrido, current)
         else:
             silences += 1
             if silences >= 3:
@@ -550,6 +636,10 @@ def _wait_ready(
             if last != "daemon":
                 _say("  Waiting for the local daemon to respond")
                 last = "daemon"
+            decorrido = time.monotonic() - inicio
+            if on_slow is not None and decorrido >= proxima_lentidao:
+                proxima_lentidao += SLOW_REPEAT_S
+                on_slow(decorrido, "sem resposta do daemon")
         time.sleep(READY_POLL_S)
     raise TimeoutError(
         f"Worker did not become ready within {int(timeout_s)}s "
@@ -773,8 +863,20 @@ def _is_transient_ssh_drop(exc: remote.RemoteError, client: remote.Remote) -> bo
     )
 
 
-def _bootstrap_worker(cfg: config.Config, state: config.State, client: remote.Remote) -> None:
-    """Verify hardware, upload the worker bundle and start it on the VM."""
+def _bootstrap_worker(
+    cfg: config.Config,
+    state: config.State,
+    client: remote.Remote,
+    on_line: Callable[[str], None] | None = None,
+) -> None:
+    """Verify hardware, upload the worker bundle and start it on the VM.
+
+    Em `--verbose` o `bootstrap.sh` roda com eco linha a linha (`on_line`);
+    sem ele o comando segue exatamente o caminho de captura de sempre. A
+    falha imprime as últimas `BOOTSTRAP_TAIL_LINES` linhas do output em ambos
+    os modos — o tail vem do próprio `RemoteResult`, não do streaming. O
+    upload (`input_bytes`) nunca ecoa e segue o caminho de captura.
+    """
     hardware = client.gpu_name()
     if not _hardware_matches(cfg.gpu, hardware):
         raise RuntimeError(
@@ -791,15 +893,32 @@ def _bootstrap_worker(cfg: config.Config, state: config.State, client: remote.Re
         _say(f"Running bootstrap (installing dependencies and starting {cfg.runtime})")
         max_attempts = 3
         for attempt in range(1, max_attempts + 1):
+            saida_tentativa = ""
             try:
                 result = client.run(
                     f"mkdir -p /content/byom && tar xzf {REMOTE_TARBALL} -C /content/byom "
                     "&& bash /content/byom/bootstrap.sh",
                     timeout=3600,
+                    check=False,
+                    on_line=on_line,
                 )
+                saida_tentativa = result.output
+                if not result.ok:
+                    # Réplica byte a byte da exceção que `check=True` levanta:
+                    # o tail de falha abaixo e o `Failed:` da transação veem o
+                    # mesmo texto de hoje.
+                    raise remote.RemoteError(
+                        f"Remote command failed (exit code {result.returncode}): "
+                        f"{colab.tail(result.output)}"
+                    )
                 break
             except remote.RemoteError as exc:
                 if not _is_transient_ssh_drop(exc, client) or attempt >= max_attempts:
+                    origem = saida_tentativa or str(exc)
+                    for linha in [ln for ln in origem.splitlines() if ln.strip()][
+                        -BOOTSTRAP_TAIL_LINES:
+                    ]:
+                        _say(f"  {linha}")
                     raise
                 _say(
                     f"Warning: SSH connection dropped during bootstrap "
@@ -886,121 +1005,167 @@ def _up_failure_action(exc: Exception) -> str:
     )
 
 
-def _run_up(cfg: config.Config, force: bool) -> None:
+def _run_up(cfg: config.Config, force: bool, verbose: bool = False) -> None:
     """Run the `up` transaction under the exclusive allocation lock."""
     try:
         with config.up_lock():
-            _run_up_transaction(cfg, force)
+            _run_up_transaction(cfg, force, verbose)
     except config.ConfigError as exc:
         # O lock é adquirido antes de qualquer efeito colateral: a recusa não
         # aloca GPU e não toca no state.json da outra execução.
         _die(str(exc))
 
 
-def _run_up_transaction(cfg: config.Config, force: bool) -> None:
-    _say("[1/5] Checking local configuration and GPU/model compatibility")
-    try:
-        existing = config.load_state()
-    except config.StateFileError as exc:
-        _die(f"Cannot start: {exc}")
+def _run_up_transaction(cfg: config.Config, force: bool, verbose: bool = False) -> None:
+    # O tee transcriptiona o `_say` para `logs/last-up.log` só dentro desta
+    # transação; o hook é restaurado no `finally` do context manager. Nada do
+    # protocolo de conexão muda: o `with` é apenas exibição local.
+    with _tee_do_up() as tee_path:
+        inicio = time.monotonic()
+        etapa = "1/5"
+        _say("[1/5] Checking local configuration and GPU/model compatibility")
+        try:
+            existing = config.load_state()
+        except config.StateFileError as exc:
+            _die(f"Cannot start: {exc}")
 
-    try:
-        fit = config.check_compatibility(cfg)
-    except ValueError as exc:
-        _die(f"Cannot start: {exc}")
-    if not fit.fits:
-        alternatives = ", ".join(fit.alternatives) or "none in this catalog"
-        _die(
-            f"GPU/model incompatibility: {fit.reason} "
-            f"Alternatives that fit {fit.gpu_id}: {alternatives}. "
-            "Change the profile or the GPU in config.toml; byom will not allocate a different GPU."
-        )
+        try:
+            fit = config.check_compatibility(cfg)
+        except ValueError as exc:
+            _die(f"Cannot start: {exc}")
+        if not fit.fits:
+            alternatives = ", ".join(fit.alternatives) or "none in this catalog"
+            _die(
+                f"GPU/model incompatibility: {fit.reason} "
+                f"Alternatives that fit {fit.gpu_id}: {alternatives}. "
+                "Change the profile or the GPU in config.toml; "
+                "byom will not allocate a different GPU."
+            )
 
-    key_problem = remote.validate_ssh_key(cfg.ssh_key_path)
-    if key_problem:
-        _die(
-            f"Cannot start: {key_problem}. "
-            "Move or delete it and run `byom init` to create a new one."
-        )
+        key_problem = remote.validate_ssh_key(cfg.ssh_key_path)
+        if key_problem:
+            _die(
+                f"Cannot start: {key_problem}. "
+                "Move or delete it and run `byom init` to create a new one."
+            )
 
-    _say("[2/5] Preparing the session")
-    _prepare_session(cfg, existing, force)
+        etapa = "2/5"
+        _say("[2/5] Preparing the session")
+        _prepare_session(cfg, existing, force)
 
-    _say("[3/5] Allocating a Colab runtime")
-    name = _new_session_name()
-    # The master connection is stopped at the end; the daemon keeps its own
-    # connection alive to avoid competing for Colab's single `colab ssh` slot.
-    client = remote.Remote(session=name, cfg=cfg)
-    allocated = False
-    state: config.State | None = None
-    try:
-        _create_colab_session(cfg, name)
-        allocated = True
-        state = _record_allocation(name)
+        etapa = "3/5"
+        _say("[3/5] Allocating a Colab runtime")
+        name = _new_session_name()
+        # The master connection is stopped at the end; the daemon keeps its own
+        # connection alive to avoid competing for Colab's single `colab ssh` slot.
+        client = remote.Remote(session=name, cfg=cfg)
+        allocated = False
+        state: config.State | None = None
+        try:
+            _create_colab_session(cfg, name)
+            allocated = True
+            state = _record_allocation(name)
 
-        _say("[4/5] Uploading the worker and starting the model")
-        client.start()
-        _bootstrap_worker(cfg, state, client)
+            etapa = "4/5"
+            _say("[4/5] Uploading the worker and starting the model")
+            client.start()
 
-        client.stop()
-        _register_daemon(cfg, state)
+            def _eco_bootstrap(linha: str) -> None:
+                _say(f"  {linha}")
 
-        _say("[5/5] Waiting for the model to become ready")
-        _wait_ready(
-            cfg,
-            cfg.bootstrap_timeout_min * 60,
-            expected_session=state.session,
-            state=state,
-        )
-    except (KeyboardInterrupt, SystemExit) as exc:
-        # Ctrl+C (or a nested command aborting) after the VM exists still has
-        # to release it; the interruption is propagated after the cleanup.
-        if isinstance(exc, KeyboardInterrupt):
-            _say("Interrupted (Ctrl+C): stopping session and cleaning up local processes...")
-        if allocated:
-            # O túnel precisa morrer com a VM ainda viva: o `ssh -O exit` só
-            # termina enquanto existe transporte. Matar a VM antes deixa o
-            # master detached órfão, mudo ao `-O exit`, segurando a porta do
-            # túnel por ~80-120 s e fazendo o próximo `up` recusar em
-            # `_check_proxy_port` sem `state.json` para limpar.
-            # O daemon local pode ter subido antes da falha: sem isto ele fica
-            # segurando a porta do proxy e o próximo `up` espera em vão.
-            if state is not None:
-                _terminate_local(state)
-            _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            _bootstrap_worker(
+                cfg, state, client, on_line=_eco_bootstrap if verbose else None
+            )
+
+            client.stop()
+            _register_daemon(cfg, state)
+
+            etapa = "5/5"
+            _say("[5/5] Waiting for the model to become ready")
+
+            def _on_heartbeat(elapsed_s: float, tentativa: int, status: str) -> None:
+                # Em `--verbose` o heartbeat ecoa; no modo padrão ele só é
+                # transcrito para o tee (stdout byte a byte como hoje).
+                linha = (
+                    f"  [{_mmss(elapsed_s)}] aguardando API (tentativa {tentativa}); "
+                    f"último status: {status}"
+                )
+                if verbose:
+                    _say(linha)
+                elif _SAY_TEE is not None:
+                    _SAY_TEE(linha)
+
+            def _on_slow(elapsed_s: float, status: str) -> None:
+                _say(
+                    f"  Aguardando há {int(elapsed_s // 60)} min — a etapa está demorando "
+                    f"mais que o esperado; último status: {status} "
+                    f"(não interrompendo; limite: {cfg.bootstrap_timeout_min} min)"
+                )
+
+            _wait_ready(
+                cfg,
+                cfg.bootstrap_timeout_min * 60,
+                expected_session=state.session,
+                state=state,
+                on_heartbeat=_on_heartbeat,
+                on_slow=_on_slow,
+            )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            # Ctrl+C (or a nested command aborting) after the VM exists still has
+            # to release it; the interruption is propagated after the cleanup.
+            if isinstance(exc, KeyboardInterrupt):
+                _say("Interrupted (Ctrl+C): stopping session and cleaning up local processes...")
+                # Só texto, depois da linha existente e antes de qualquer cleanup:
+                # onde o `up` estava, há quanto tempo, e o fim do tee.
+                _say(
+                    f"  Etapa atual: {etapa}; tempo decorrido: {int(time.monotonic() - inicio)}s"
+                )
+                for linha in _tail_do_arquivo(tee_path, UP_INTERRUPT_TAIL_LINES):
+                    _say(f"  | {linha}")
+            if allocated:
+                # O túnel precisa morrer com a VM ainda viva: o `ssh -O exit` só
+                # termina enquanto existe transporte. Matar a VM antes deixa o
+                # master detached órfão, mudo ao `-O exit`, segurando a porta do
+                # túnel por ~80-120 s e fazendo o próximo `up` recusar em
+                # `_check_proxy_port` sem `state.json` para limpar.
+                # O daemon local pode ter subido antes da falha: sem isto ele fica
+                # segurando a porta do proxy e o próximo `up` espera em vão.
+                if state is not None:
+                    _terminate_local(state)
+                _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            else:
+                config.clear_state()
+            raise
+        except UP_FAILURE_TYPES as exc:
+            _say(f"Failed: {exc}")
+            _say(f"  What to do: {_up_failure_action(exc)}")
+            if allocated:
+                # Mesma ordem do bloco acima: o túnel morre com a VM viva para o
+                # `ssh -O exit` funcionar; matar a VM antes deixa o master órfão
+                # na porta do túnel.
+                # The session name is the only reliable handle here: `state.json`
+                # may be unreadable by the time the failure unwinds.
+                if state is not None:
+                    _terminate_local(state)
+                _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            else:
+                config.clear_state()
+            raise typer.Exit(1) from exc
+        finally:
+            client.stop()
+
+        _say("")
+        _say("Worker ready")
+        _say(f"  Endpoint: http://127.0.0.1:{cfg.proxy_port}/v1")
+        _say(f"  Model:    {cfg.served_model_name}")
+        _say(f"  Runtime:  {cfg.runtime}")
+        if cfg.runtime == "image":
+            _say(f"  Image API: http://127.0.0.1:{cfg.proxy_port}/v1/images/generations")
+        elif cfg.runtime == "tts":
+            _say(f"  Speech API: http://127.0.0.1:{cfg.proxy_port}/v1/audio/speech")
         else:
-            config.clear_state()
-        raise
-    except UP_FAILURE_TYPES as exc:
-        _say(f"Failed: {exc}")
-        _say(f"  What to do: {_up_failure_action(exc)}")
-        if allocated:
-            # Mesma ordem do bloco acima: o túnel morre com a VM viva para o
-            # `ssh -O exit` funcionar; matar a VM antes deixa o master órfão
-            # na porta do túnel.
-            # The session name is the only reliable handle here: `state.json`
-            # may be unreadable by the time the failure unwinds.
-            if state is not None:
-                _terminate_local(state)
-            _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
-        else:
-            config.clear_state()
-        raise typer.Exit(1) from exc
-    finally:
-        client.stop()
-
-    _say("")
-    _say("Worker ready")
-    _say(f"  Endpoint: http://127.0.0.1:{cfg.proxy_port}/v1")
-    _say(f"  Model:    {cfg.served_model_name}")
-    _say(f"  Runtime:  {cfg.runtime}")
-    if cfg.runtime == "image":
-        _say(f"  Image API: http://127.0.0.1:{cfg.proxy_port}/v1/images/generations")
-    elif cfg.runtime == "tts":
-        _say(f"  Speech API: http://127.0.0.1:{cfg.proxy_port}/v1/audio/speech")
-    else:
-        _say(f"  WebUI:    http://127.0.0.1:{webui.DEFAULT_PORT} (`byom web`)")
-    _say(f"  Session:  {name}")
+            _say(f"  WebUI:    http://127.0.0.1:{webui.DEFAULT_PORT} (`byom web`)")
+        _say(f"  Session:  {name}")
 
 
 @app.command(
@@ -1021,10 +1186,18 @@ def up(
             ),
         ),
     ] = False,
+    verbose: Annotated[
+        bool,
+        typer.Option(
+            "--verbose",
+            "-v",
+            help="Eco em tempo real da saída remota do bootstrap e heartbeat do readiness.",
+        ),
+    ] = False,
 ) -> None:
     """Create the session, start the worker, and publish the local endpoint."""
     cfg = _load_config_or_die()
-    _run_up(cfg, force)
+    _run_up(cfg, force, verbose)
 
 
 # ---------------------------------------------------------------------------
@@ -1143,6 +1316,16 @@ def status() -> None:
 #: status silencioso, worker indisponível) acontecem em segundos, não no teto de
 #: `bootstrap_timeout_min`; os testes encurtam este valor.
 READY_POLL_S = 3.0
+
+#: Aviso de etapa lenta (texto aditivo): dispara ao cruzar 180 s e repete a cada
+#: 300 s. Nenhuma condição de saída do laço muda com ele.
+SLOW_FIRST_S = 180.0
+SLOW_REPEAT_S = 300.0
+
+#: Linhas do fim da saída que o bootstrap imprime ao falhar, e linhas do tee
+#: que o `Ctrl+C` do `up` reproduz. Só texto: fluxo de exceção e cleanup intactos.
+BOOTSTRAP_TAIL_LINES = 18
+UP_INTERRUPT_TAIL_LINES = 12
 
 #: Confirmação de que o filho do daemon sobreviveu ao `Popen`: 20 x 0,05 s = 1 s.
 DAEMON_CONFIRM_TICKS = 20

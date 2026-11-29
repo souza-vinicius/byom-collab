@@ -153,6 +153,7 @@ def run(
     cmd = base_command() + args
     env = {**os.environ}
     env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
+    env.setdefault("PYTHONUNBUFFERED", "1")
     try:
         proc = subprocess.run(
             cmd,

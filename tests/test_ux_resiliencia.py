@@ -448,7 +448,14 @@ def test_bootstrap_worker_reconecta_apos_queda_ssh_transitoria(monkeypatch):
         def start(self) -> None:
             events.append("start")
 
-        def run(self, command: str, *, timeout: float = 120.0, check: bool = True):
+        def run(
+            self,
+            command: str,
+            *,
+            timeout: float = 120.0,
+            check: bool = True,
+            on_line: object = None,
+        ):
             nonlocal run_calls
             if command.startswith("test -f"):
                 events.append("check-tarball")
