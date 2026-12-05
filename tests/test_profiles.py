@@ -420,3 +420,38 @@ def test_perfis_de_imagem_e_llama_cpp_continuam_proibidos_de_declarar_kv(tmp_pat
 
     assert "kv_cache_dtype" in str(excinfo.value)
     assert "f16" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# Perfil sem `max_model_len`: erro de validação, nunca KeyError
+# ---------------------------------------------------------------------------
+#: Perfil válido em tudo menos em declarar `max_model_len` em `[config]` (o
+#: `Config` tem default, então omitir é legítimo). Com `catalog_model`, o
+#: confronto de contexto acontecia com um acesso direto ao dict cru.
+_TOML_SEM_MAX_MODEL_LEN = """
+name = "Perfil sem max_model_len"
+runtime = "vllm"
+catalog_model = "qwen3.8-27b-awq"
+catalog_variant = "q4-awq"
+
+[config]
+model = "philbert440/Qwen3.8-27B-W4A16-AWQ"
+served_model_name = "qwen3.8-27b"
+gpu = "L4"
+"""
+
+
+def test_perfil_sem_max_model_len_nao_estoura_keyerror(tmp_path: Path):
+    """A omissão de `max_model_len` não pode virar `KeyError` fora do ValueError.
+
+    Todo chamador (`load_profile`, `cli.configure`, `up`) captura `ValueError`;
+    um `KeyError` escaparia como traceback em vez de erro de configuração.
+    """
+    pasta = tmp_path / "profiles"
+    pasta.mkdir()
+    (pasta / "sem-contexto.toml").write_text(_TOML_SEM_MAX_MODEL_LEN, encoding="utf-8")
+
+    perfis = config.available_profiles(pasta)
+
+    assert len(perfis) == 1
+    assert perfis[0].setting("max_model_len") == config.DEFAULTS["max_model_len"]

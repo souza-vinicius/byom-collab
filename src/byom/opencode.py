@@ -217,13 +217,13 @@ def profile_aliases_from_config() -> dict[str, dict[str, Any]]:
         profiles = config.available_profiles()
         return {
             profile.id: {
-                "id": profile.settings["served_model_name"],
+                "id": profile.setting("served_model_name"),
                 "name": profile.name,
                 "limit": {
-                    "context": profile.settings["max_model_len"],
+                    "context": profile.setting("max_model_len"),
                     "output": profile.opencode_output_limit,
                 },
-                "tool_call": profile.settings["enable_auto_tool_choice"],
+                "tool_call": profile.setting("enable_auto_tool_choice"),
             }
             for profile in profiles
             if profile.runtime not in catalog.NON_CHAT_RUNTIMES

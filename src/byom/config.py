@@ -267,6 +267,18 @@ class Profile:
     def opencode_model(self) -> str:
         return f"byom/{self.id}"
 
+    def setting(self, key: str) -> Any:
+        """Valor efetivo de um campo de `[config]`: o declarado ou o default.
+
+        `settings` é o dict CRU do TOML — um perfil pode omitir qualquer campo
+        (o `Config` tem default). Ler `settings["chave"]` direto estourava
+        `KeyError`, que nenhum chamador captura: `load_profile`, `configure` e
+        `up` esperam `ValueError`, e a TUI só falharia na renderização.
+        """
+        if key in self.settings:
+            return self.settings[key]
+        return getattr(Config(), key)
+
 
 #: Chaves aceitas na tabela [worker] de um perfil. Valores são strings ou
 #: listas de strings; nada é interpretado como código.
@@ -569,10 +581,15 @@ def available_profiles(directory: Path | None = None) -> list[Profile]:
             if not variant.available:
                 raise ValueError(f"{path.name} references an unavailable catalog variant")
             limite = catalog.context_limit(catalog_model, catalog_variant)
-            if limite and settings["max_model_len"] > limite:
+            # `settings` é o dict cru do TOML: a chave pode estar ausente (o
+            # `Config` tem default). O acesso direto virava KeyError, que nenhum
+            # chamador captura — `load_profile`, `configure` e `up` esperam
+            # ValueError.
+            contexto_declarado = settings.get("max_model_len") or DEFAULTS["max_model_len"]
+            if limite and contexto_declarado > limite:
                 raise ValueError(
                     f"Invalid values in {path.name}: max_model_len "
-                    f"{settings['max_model_len']} acima do máximo servido por "
+                    f"{contexto_declarado} acima do máximo servido por "
                     f"{catalog_model}:{catalog_variant} ({limite} tokens)"
                 )
         worker = raw.get("worker", {})
