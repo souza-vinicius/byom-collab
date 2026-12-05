@@ -910,3 +910,25 @@ def test_strata_reprova_quando_falta_so_a_folga():
     assert 14.0 <= required < 15.0
     assert not resultado.fits
     assert resultado.required_gib + resultado.headroom_gib >= resultado.available_gib
+
+
+def test_min_gpu_for_respeita_o_kv_cache_dtype():
+    """A "GPU mínima" precisa usar o MESMO orçamento do `check_fit` do perfil.
+
+    Sem o dtype, `min_gpu_for` assume f16 e pode devolver uma GPU que o
+    `check_fit` do perfil (com o KV em 8 bits, metade do tamanho) reprova — ou,
+    no caso que este teste trava, o inverso: com `fp16` declarado o L4 em 64K
+    NÃO cabe (23,00 GiB em 24), mas a função respondia L4.
+    """
+    ctx = 65536
+    assert catalog.check_fit(
+        "qwen3.8-27b-awq", "q4-awq", "L4", ctx, kv_cache_dtype="fp8"
+    ).fits, "com fp8 o L4 serve 64K"
+    assert not catalog.check_fit(
+        "qwen3.8-27b-awq", "q4-awq", "L4", ctx, kv_cache_dtype="fp16"
+    ).fits, "com fp16 o L4 não serve 64K"
+
+    assert catalog.min_gpu_for("qwen3.8-27b-awq", "q4-awq", ctx) == "L4"
+    assert catalog.min_gpu_for(
+        "qwen3.8-27b-awq", "q4-awq", ctx, kv_cache_dtype="fp16"
+    ) == "A100-40", "a GPU mínima exibida precisa caber no orçamento declarado"

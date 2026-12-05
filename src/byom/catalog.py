@@ -1502,19 +1502,34 @@ def max_fitting_context(
 
 
 def min_gpu_for(
-    model_id: str, variant_id: str, max_model_len: int, *, drafter_gib: float = 0.0
+    model_id: str,
+    variant_id: str,
+    max_model_len: int,
+    *,
+    kv_cache_dtype: str | None = None,
+    drafter_gib: float = 0.0,
 ) -> str:
     """Menor GPU do catálogo que comporta a variante NO contexto do perfil.
 
     `Variant.min_gpu` é calibrado no menor contexto servido; exibir esse valor
     como "GPU mínima" num perfil de 131K produzia "Exige pelo menos L4; não cabe
     em L4". Quando nenhuma GPU comporta, devolve a maior (o chamador mostra o
-    motivo de `check_fit`). `drafter_gib` entra na conta do perfil DSpark.
+    motivo de `check_fit`).
+
+    `kv_cache_dtype` e `drafter_gib` entram na conta para que a GPU exibida use
+    o MESMO orçamento do `check_fit` do perfil: sem o dtype, a função assumia
+    f16 e podia devolver uma GPU que o perfil (com o KV em 8 bits) reprova — ou,
+    no caso inverso, uma GPU que o `fp16` declarado não comporta.
     """
     order = sorted(GPUS, key=lambda gpu: (gpu.vram_gib, gpu.id))
     for gpu in order:
         if check_fit(
-            model_id, variant_id, gpu.id, max_model_len, drafter_gib=drafter_gib
+            model_id,
+            variant_id,
+            gpu.id,
+            max_model_len,
+            kv_cache_dtype=kv_cache_dtype,
+            drafter_gib=drafter_gib,
         ).fits:
             return gpu.id
     return order[-1].id
