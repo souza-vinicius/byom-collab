@@ -120,7 +120,10 @@ runtime, which also listens on loopback only. It:
 - forwards `POST /v1/chat/completions`, `GET /v1/models` and the image routes,
   folding `delta.reasoning_content` SSE chunks into `<think>...</think>` inside
   `delta.content` (`_ReasoningStreamBridge`) so `llm chat` displays thinking traces
-  instead of hanging silently while reasoning tokens stream,
+  instead of hanging silently while reasoning tokens stream. A delta carrying
+  **both** `reasoning_content` and `content` closes the block before the answer
+  instead of dropping the thought or leaking the raw field (which `llm` never
+  renders),
 - polls `GET /v1/models` every 2 s, runs a short multi-token warmup request on
   `llama-cpp` before setting `model_ready = True` so multi-token PTX prompt kernels
   compile during `[5/5]` rather than stalling the user's first prompt, and verifies
