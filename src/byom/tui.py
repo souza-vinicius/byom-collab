@@ -843,7 +843,11 @@ def listar_perfis_estruturados(estado: EstadoLocal) -> list[PerfilView]:
         if variant and p.catalog_model:
             # No contexto DESTE perfil, não no mínimo calibrado da variante.
             gpu_min = catalog.min_gpu_for(
-                p.catalog_model, p.catalog_variant, ctx_servido, drafter_gib=drafter
+                p.catalog_model,
+                p.catalog_variant,
+                ctx_servido,
+                kv_cache_dtype=p.settings.get("kv_cache_dtype"),
+                drafter_gib=drafter,
             )
         else:
             gpu_min = str(p.settings.get("gpu", "L4"))
@@ -2571,39 +2575,24 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
                         else "cancelado",
                     )
             if allocated:
-                # Mesmo teardown da CLI: `colab stop -s <nome>` não depende do
-                # state.json e é idempotente para uma sessão inexistente.
+                # Mesma ordem da CLI: `_terminate_local` antes de
+                # `_stop_allocation`. O daemon precisa morrer com a VM ainda
+                # viva para o `ssh -O exit` terminar; matar a VM primeiro deixa
+                # o master `ssh -M -fN` órfão, surdo ao `-O exit`, em LISTEN na
+                # porta do túnel por 80-120 s — e o próximo `up` recusa em
+                # `_check_proxy_port` sem `state.json` para limpar.
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
                     if state is not None:
                         cli._terminate_local(state)
+                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
             else:
                 config.clear_state()
             raise
-        except cli.UP_FAILURE_TYPES as exc:
-            exec_etapas.registrar_log(buf.getvalue())
-            exec_etapas.registrar_log(str(exc))
-            for idx, et in enumerate(exec_etapas.etapas):
-                if et.estado == "andamento":
-                    exec_etapas.falhar(
-                        idx,
-                        "falhou; encerrando sessão no Colab..."
-                        if allocated
-                        else "falhou",
-                    )
-            if allocated:
-                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
-                    if state is not None:
-                        cli._terminate_local(state)
-            else:
-                config.clear_state()
-            raise _ErroEtapa(
-                "Não foi possível iniciar a sessão no Colab.",
-                *_partes_falha_up(exc),
-                detalhes_tecnicos=buf.getvalue() + f"\n{exc}",
-            ) from exc
         except typer.Exit as exc:
+            # ANTES do ramo genérico: `typer.Exit` herda de `RuntimeError`, que
+            # está em `UP_FAILURE_TYPES`. Na ordem inversa este ramo era código
+            # morto e o usuário via `Causa: 1` (o `str` do Exit) no lugar da
+            # classificação abaixo.
             det_bruto = buf.getvalue().strip()
             exec_etapas.registrar_log(det_bruto)
             for idx, et in enumerate(exec_etapas.etapas):
@@ -2627,6 +2616,32 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
                 causa,
                 acao,
                 detalhes_tecnicos=det_bruto,
+            ) from exc
+        except cli.UP_FAILURE_TYPES as exc:
+            exec_etapas.registrar_log(buf.getvalue())
+            exec_etapas.registrar_log(str(exc))
+            for idx, et in enumerate(exec_etapas.etapas):
+                if et.estado == "andamento":
+                    exec_etapas.falhar(
+                        idx,
+                        "falhou; encerrando sessão no Colab..."
+                        if allocated
+                        else "falhou",
+                    )
+            if allocated:
+                # Mesma ordem da CLI: o daemon morre com a VM ainda viva, senão
+                # o master detached fica órfão na porta do túnel por 80-120 s e
+                # o próximo `up` recusa em `_check_proxy_port`.
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    if state is not None:
+                        cli._terminate_local(state)
+                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
+            else:
+                config.clear_state()
+            raise _ErroEtapa(
+                "Não foi possível iniciar a sessão no Colab.",
+                *_partes_falha_up(exc),
+                detalhes_tecnicos=buf.getvalue() + f"\n{exc}",
             ) from exc
         finally:
             client.stop()
