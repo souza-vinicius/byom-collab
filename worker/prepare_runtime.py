@@ -73,6 +73,17 @@ STRATA_MIN_NVIDIA_DRIVER = "575.51"
 def download(url: str, dest: Path, sha256: str | None = None) -> Path:
     """Baixe um artefato e valide o digest quando a fonte o fornece."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file():
+        if sha256:
+            if sha256_file(dest).lower() == sha256.lower():
+                return dest
+            dest.unlink(missing_ok=True)
+        elif dest.stat().st_size > 0:
+            # A escrita acontece em `dest.part` e só vai para `dest` via os.replace
+            # após o EOF, então um arquivo não vazio já foi baixado por completo.
+            return dest
+        else:
+            dest.unlink(missing_ok=True)
     digest = hashlib.sha256()
     tmp = dest.with_name(dest.name + ".part")
     with urllib.request.urlopen(url, timeout=120) as response, tmp.open("wb") as handle:
@@ -82,7 +93,7 @@ def download(url: str, dest: Path, sha256: str | None = None) -> Path:
                 break
             digest.update(chunk)
             handle.write(chunk)
-    if sha256 and digest.hexdigest() != sha256:
+    if sha256 and digest.hexdigest().lower() != sha256.lower():
         tmp.unlink(missing_ok=True)
         raise ValueError(f"sha256 mismatch for {url}: {digest.hexdigest()} != {sha256}")
     os.replace(tmp, dest)

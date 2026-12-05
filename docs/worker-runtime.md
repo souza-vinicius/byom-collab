@@ -4,7 +4,7 @@ title: Worker Runtime, Binaries and CUDA Libraries
 description: How the Colab worker goes from an uploaded bundle to a serving runtime: bootstrap steps, pinned binaries, CUDA 12 library resolution, and the gateway that owns readiness on the session's vllm_port.
 tags: [worker, bootstrap, cuda, llama-cpp, gateway, tmux, readiness]
 status: stable
-generated: { by: hermes/deepseek-v4.1-flash, at: 2026-11-24T23:32:00Z }
+generated: { by: hermes/deepseek-v4.1-flash, at: 2026-11-28T20:47:00Z }
 sources:
   - id: bootstrap
     resource: /worker/bootstrap.sh
@@ -47,7 +47,11 @@ after the gateway, which owns readiness, reaches it on loopback.
    `requirements.lock` (pinned with hashes), and runs `prepare_runtime.py`.
 3. `prepare_runtime.py` downloads the binary pinned in the active profile
    (`[worker] binary_url` plus `binary_sha256`) and the model files matched by
-   the profile patterns, then writes `runtime_manifest.json`.
+   the profile patterns, then writes `runtime_manifest.json`. Downloads stream
+   into `<dest>.part` and promote via `os.replace`, so existing completed files
+   (verified against `sha256` when present, or non-zero size otherwise) are
+   reused on retry. If an SSH/WebSocket drop interrupts bootstrap, `cli._bootstrap_worker`
+   reconnects (up to 3 attempts) and resumes `bootstrap.sh` idempotently.
 4. `build_vllm_command.py` turns `session.json` and the manifest into
    `runtime.cmd`, a single `exec` line for vLLM, llama-server or sd-server.
 5. `bootstrap.sh` starts two tmux windows: the runtime (`run_runtime.sh` or
@@ -114,7 +118,22 @@ look like a generic `server exited unexpectedly`.
 runtime, which also listens on loopback only. It:
 
 - forwards `POST /v1/chat/completions`, `GET /v1/models` and the image routes,
-- polls `GET /v1/models` every 2 s to set `model_ready`,
+  folding `delta.reasoning_content` SSE chunks into `<think>...</think>` inside
+  `delta.content` (`_ReasoningStreamBridge`) so `llm chat` displays thinking traces
+  instead of hanging silently while reasoning tokens stream,
+- polls `GET /v1/models` every 2 s, runs a short multi-token warmup request on
+  `llama-cpp` before setting `model_ready = True` so multi-token PTX prompt kernels
+  compile during `[5/5]` rather than stalling the user's first prompt, and verifies
+  `vllm_pid_file` liveness (`_check_runtime_alive`) when unready so a crashed
+  runtime marks `vllm_down: true` with the tail of `/content/byom/logs/<runtime>.log`,
+- bounds that warmup (`WARMUP_TIMEOUT_S` = 420 s per attempt, `WARMUP_MAX_ATTEMPTS`
+  = 2) and fails open afterwards: once both attempts fail (or time out), the next
+  readiness poll marks the model ready anyway — the pre-warmup behavior — so a
+  runtime that answers `/v1/models` but never answers the chat can never stall
+  `byom up` until `bootstrap_timeout_min`; the first prompt pays the JIT instead.
+  The status payload exposes `warming_up` (a warmup is in flight) and
+  `warmup_error` (last failed attempt, e.g. `HTTP 500` or `TimeoutError`), which
+  `cli._wait_ready` shows as its own line while `[5/5]` runs,
 - keeps the idle clock, cancels jobs past `max_job_min`, and stops the runtime
   when the watchdog heartbeat is lost,
 
@@ -137,6 +156,6 @@ byom config directory (`~/.config/byom/logs/` by default): `daemon.log`,
 
 `bootstrap.sh` prints the tail of the runtime log when the process dies in the
 first 10 s, which is when a missing library, a rejected argument or a missing
-model file shows up. A crash after that window is not detected by the gateway,
-which keeps polling until the bootstrap timeout; see
-[Troubleshooting](./troubleshooting.md).
+model file shows up. Crashes after that window are caught by `gateway.py` via
+`vllm_pid_file` liveness polling, surfaced immediately in `cli._wait_ready`
+and `byom status`, and documented in [Troubleshooting](./troubleshooting.md).

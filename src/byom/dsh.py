@@ -526,7 +526,7 @@ def _merge_provider(
             if _is_content(lines[j])
         ):
             raise DshConfigError(
-                "`providers.byom` does not match the layout written by `byom up` "
+                "`providers.byom` does not match the layout written by byom "
                 f"(child keys at {child_indent} spaces, list items deeper); "
                 "fix or delete the block"
             )
@@ -584,7 +584,7 @@ def _other_models(chunk: list[str], model_id: str, step: int) -> list[str]:
         other_item = next((i for i in range(1, len(chunk)) if re.match(r"^ +-\s+", chunk[i])), None)
         if other_item is not None:
             raise DshConfigError(
-                "`providers.byom.models` does not match the layout written by `byom up` "
+                "`providers.byom.models` does not match the layout written by byom "
                 f"(items at {item_indent} spaces); fix or delete the list"
             )
     item_pattern = rf"^ {{{item_indent}}}-\s+"

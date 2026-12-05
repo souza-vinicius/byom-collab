@@ -4,7 +4,7 @@ title: Troubleshooting the Worker Session
 description: Symptom to cause to action for the failures seen while bringing a session up: silent runtime exit, missing CUDA libraries, unsupported PTX, a worker stuck initializing, a tunnel that drops right after up, and Colab allocation refusals.
 tags: [troubleshooting, runbook, bootstrap, cuda, gateway, tunnel, colab]
 status: stable
-generated: { by: opencode/deepseek-v4.1-flash, at: 2026-11-28T13:14:06Z }
+generated: { by: opencode/qwen3.8-flash, at: 2026-11-29T15:30:00Z }
 sources:
   - id: bootstrap
     resource: /worker/bootstrap.sh
@@ -33,6 +33,13 @@ sources:
 
 Start with `byom status`. It separates the three independent layers: the worker
 state the proxy got from the gateway, the tunnel, and the watchdog.
+
+When `byom up` looks stuck, the first place to look is
+`~/.config/byom/logs/last-up.log`: the CLI tees every line it prints there
+(step markers and readiness heartbeats, which stay silent in the default mode;
+the file is truncated on each run). Re-running `byom up --verbose` (`-v`) echoes
+the remote `bootstrap.sh` output and the heartbeats live, and a failure tail of
+the last 18 bootstrap lines is printed before `Failed:` in any mode.
 
 ## Reading the VM logs without taking the SSH slot
 
@@ -66,33 +73,38 @@ In the CLI, `byom up` classifies allocation, timeout, and SSH errors and prints
 | `colab new` fails with `Service Unavailable` at `/tun/m/assign` | Temporary Colab allocation service unavailability or GPU capacity shortage. The CLI already retries 502/503/504 for about three minutes before giving up | This is not a compute-unit balance problem. Wait a few minutes and retry, or select another GPU. `byom status` confirms the account balance with `colab usage` |
 | `Allocation refused (precondition failed)` | Active Colab session limit or temporary capacity/usage limit (HTTP 412) | Stop other Colab sessions or wait a few minutes before retrying `byom up` |
 | `Backend rejected accelerator` | Account lacks quota or entitlement for the requested GPU (HTTP 400) | Choose another GPU in `config.toml` or via `Selecionar GPU` in the TUI |
-| `a porta 4000 do proxy já está em uso` or `a porta 4001 do túnel já está em uso` | A local process holds a port needed by the daemon | Stop that process or run `byom down` before allocating a GPU; `up` now checks both ports before allocation |
+| `a porta 4000 do proxy já está em uso` or `a porta 4001 do túnel já está em uso` | A local process holds a port needed by the daemon; the 4001 case was often a stale byom tunnel master from an interrupted `up` (Ctrl+C killed the VM first, the detached `ssh -M -fN` lost its transport, ignored `ssh -O exit`, and kept LISTENing for 80-120 s) | Current `byom up` reaps stale byom masters before refusing (`remote.reap_tunnel_masters`, matched only by the config-dir `cm-` socket plus the `-L` forward plus master flags, so no foreign process is touched), waits up to 3 s for the port, and only then dies — the message says how many masters were killed if any. `byom down` and teardown now stop the local daemon (tunnel) before stopping the VM so the master cannot be orphaned again |
 | `Worker did not become ready within ... (last state: ...)` | Model load failed, tunnel dropped, or the GPU quota ran out | Use the reported last state as the lead, run `byom status`, then read the VM logs with the command above |
+| SSH drop (`Broken pipe` / `exit code 255`) during multi-GB model download | Colab WebSocket tunnel dropped mid-transfer while `prepare_runtime.py` downloaded weights | `cli._bootstrap_worker` automatically reconnects (up to 3 attempts) and `prepare_runtime.download` skips artifacts already written via atomic `.part` replacement (re-checking `sha256` when available) |
+| Model loads cleanly in `byom up`, then chat hangs silently for minutes on first prompt | On T4 (`sm_75`), `llama-server` startup warmup compiles only 1-token `MMVQ` kernels while multi-token `mul_mat_q` PTX JIT runs lazily on first prompt, and `llm chat` hides `delta.reasoning_content` | Current `worker/gateway.py` runs a short multi-token warmup before `model_ready = True` and folds `delta.reasoning_content` into `<think>...</think>` inside `delta.content`. The warmup is bounded (420 s, 2 attempts): after 2 failed attempts the gateway fails open and `up` reaches `Worker ready` anyway, leaving the JIT to the first prompt; `[5/5]` shows `compilando kernels CUDA do prompt` while a warmup runs and `warmup do runtime falhou (<erro>)` after failures (`byom status` worker fields `warming_up`/`warmup_error`) |
 
-## Known limitation: a crash after the bootstrap window
+## Crashes after the bootstrap window
 
-The bootstrap only proves the runtime lived for the first 10 s. If it dies
-later, the gateway keeps polling `/v1/models` and `byom up` waits up to
-`bootstrap_timeout_min` (30 min) with the worker in `initializing`. There is no
-process watchdog for the runtime yet, and `byom status` shows the same
-`initializing` whether the model is still loading or the process is gone: the
-gateway only knows the HTTP result.
+Previously, `bootstrap.sh` only proved the runtime lived for the first 10 s.
+Now `worker/gateway.py` (`poll_readiness` -> `_check_runtime_alive`) monitors the
+PID recorded in `vllm_pid_file` while waiting for HTTP readiness:
 
-Workarounds:
-
-- `byom down` and `byom up`: a crash during the first 10 s now prints the
-  runtime log tail, which names the cause.
-- While the session is up, read the logs with the command above and look for
-  `CUDA error`, `failed to load model` or an out-of-memory line.
+- If that PID exits unexpectedly (`ProcessLookupError`), the gateway reads the
+  last lines of `/content/byom/logs/<runtime>.log`, transitions immediately to
+  `vllm_down: true` with `shutdown_reason`, stops lingering processes, and
+  schedules the unassign fallback.
+- `cli._wait_ready` aborts immediately whenever `worker.vllm_down` is true
+  instead of waiting up to `bootstrap_timeout_min` (30 min), surfacing the log
+  tail (`CUDA error`, `out of memory`, etc.) directly to the CLI/TUI user.
 
 ## Recovering a session
 
 `byom down` stops the VM and restores the harness config, including when the
-deallocation cannot be confirmed. It is idempotent: a session recorded in
-`state.json` but already stopped is reported as such, and the state is cleared
-only after confirmation. If the daemon is not responding, `byom status` reports
-`Worker: unavailable (local daemon is not responding)` and `byom down` still
-stops the allocation by the session name recorded in `state.json`.
+deallocation cannot be confirmed. Failed `byom up` teardowns (`_stop_allocation`)
+likewise confirm whether the session or endpoint is still active via
+`colab.is_allocated` even when `colab stop` fails or times out (guarded by a
+60 s default `COLAB_CLI_REQUEST_TIMEOUT`), clearing `state.json` whenever Colab
+confirms the VM is gone. Both paths are idempotent: a session recorded in
+`state.json` but already stopped clears local state cleanly, while unconfirmed
+sessions retain `state.json` so `byom down` can retry. If the daemon is not
+responding, `byom status` reports `Worker: unavailable (local daemon is not
+responding)` and `byom down` still stops the allocation by the session name
+recorded in `state.json`.
 
 Related: [Worker Runtime](./worker-runtime.md) and
 [Connection Path](./connection-path.md).

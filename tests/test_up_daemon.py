@@ -8,6 +8,7 @@ import sys
 import time
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from byom import cli, colab, config, remote
@@ -41,7 +42,6 @@ def _install(monkeypatch, config_obj: config.Config | None = None) -> config.Con
     cfg = config_obj or config.Config()
     monkeypatch.setattr(config, "load_config", lambda: cfg)
     config.save_config(cfg)
-    monkeypatch.setattr(cli, "_sync_external_configs", lambda *a, **k: None)
     monkeypatch.setattr(cli, "_check_orphans", lambda: None)
     monkeypatch.setattr(cli, "_bootstrap_worker", lambda *a, **k: None)
     monkeypatch.setattr(cli.remote, "Remote", _FakeRemote)
@@ -254,3 +254,178 @@ def test_port_free_detecta_porta_em_uso(monkeypatch):
         sock.bind(("127.0.0.1", porta))
         sock.listen(1)
         assert cli._port_free(porta) is False
+
+
+# -- self-heal da porta do túnel --------------------------------------------
+def test_check_proxy_port_reap_mestre_orfao_e_prosegue(monkeypatch):
+    """Porta presa por mestre órfão do byom: varre, dá folga e deixa o `up` continuar.
+
+    O mestre detached de um `up` interrompido segura a 4001 mesmo depois de o
+    socket sumir; `_check_proxy_port` tem de chamá-lo pelo nome (config dir +
+    forward da porta do túnel) antes de recusar.
+    """
+    cfg = config.Config(proxy_port=49310, tunnel_port=49311)
+    chamadas: list[tuple[list, object]] = []
+
+    def fake_reap(forwards, config_dir):
+        chamadas.append((list(forwards), config_dir))
+        return 1
+
+    vistos: list[int] = []
+
+    def port_free(port: int) -> bool:
+        if port == cfg.tunnel_port and not vistos:
+            vistos.append(port)
+            return False
+        return True
+
+    monkeypatch.setattr(cli.remote, "reap_tunnel_masters", fake_reap)
+    monkeypatch.setattr(cli, "_port_free", port_free)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+
+    cli._check_proxy_port(cfg)  # não pode _die
+
+    assert chamadas == [([(cfg.tunnel_port, cfg.gateway_port)], config.config_dir())]
+
+
+def test_check_proxy_port_recusa_mesmo_depois_do_reap_e_diz_quantos_morreram(monkeypatch, capsys):
+    """Porta ocupada por processo alheio ao byom: mensagem original + contagem."""
+    cfg = config.Config(proxy_port=49320, tunnel_port=49321)
+    monkeypatch.setattr(cli.remote, "reap_tunnel_masters", lambda forwards, config_dir: 2)
+    monkeypatch.setattr(cli, "_port_free", lambda port: port != cfg.tunnel_port)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+
+    with pytest.raises(typer.Exit):
+        cli._check_proxy_port(cfg)
+
+    saida = capsys.readouterr().err
+    assert f"a porta {cfg.tunnel_port} do túnel já está em uso por outro processo" in saida
+    assert "2 mestre(s) de túnel órfão(s) do byom foram encerrados" in saida
+
+
+# -- ordem do teardown: túnel morre com a VM viva ----------------------------
+@pytest.mark.parametrize("tipo", ["interrupt", "failure"])
+def test_teardown_do_up_para_o_daemon_antes_de_matar_a_vm(monkeypatch, tipo):
+    """`_terminate_local` antes de `_stop_allocation`: sem VM viva o `-O exit` falha.
+
+    Matar a VM primeiro deixa o master `ssh -M -fN` do daemon órfão, mudo ao
+    `-O exit`, LISTEN na porta do túnel por 80-120 s — o próximo `up` recusava
+    em `_check_proxy_port` sem `state.json` para limpar.
+    """
+    falha: BaseException = KeyboardInterrupt() if tipo == "interrupt" else RuntimeError("boom")
+    _install(monkeypatch, config.Config(proxy_port=_free_port(), tunnel_port=_free_port()))
+    monkeypatch.setattr(cli, "_register_daemon", lambda cfg, state: None)
+    ordem: list[str] = []
+    monkeypatch.setattr(cli, "_terminate_local", lambda state: ordem.append("terminate_local"))
+    monkeypatch.setattr(
+        cli,
+        "_stop_allocation",
+        lambda name, endpoint="": ordem.append("stop_allocation") or True,
+    )
+    monkeypatch.setattr(
+        cli, "_wait_ready", lambda *a, **k: (_ for _ in ()).throw(falha)
+    )
+
+    resultado = runner.invoke(cli.app, ["up"])
+
+    # `KeyboardInterrupt` sai com 130 pelo CliRunner; a falha comum com 1.
+    assert resultado.exit_code in (1, 130)
+    assert ordem == ["terminate_local", "stop_allocation"]
+
+
+# -- observabilidade: heartbeat, aviso lento e resumo do Ctrl+C -----------------
+class _Relogio:
+    """Relógio falso: só o `time.sleep` do laço move o tempo."""
+
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def monotonic(self) -> float:
+        return self.t
+
+
+def test_wait_ready_heartbeat_recebe_elapsed_tentativa_e_status(monkeypatch):
+    """Cada iteração com payload entrega (elapsed, tentativa, status) ao callback.
+
+    `READY_POLL_S=0` (sem dormir) e relógio controlado: os valores literais
+    congelam o contrato do heartbeat sem depender do tempo real.
+    """
+    relogio = _Relogio()
+    monkeypatch.setattr(cli.time, "monotonic", relogio.monotonic)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: setattr(relogio, "t", relogio.t + 3.0))
+    monkeypatch.setattr(cli, "READY_POLL_S", 0)
+    monkeypatch.setattr(
+        cli,
+        "_daemon_status",
+        lambda cfg_, expected_session=None: {"worker": {"state": "initializing"}},
+    )
+    chamadas: list[tuple] = []
+
+    with pytest.raises(TimeoutError):
+        cli._wait_ready(
+            config.Config(),
+            9.0,
+            expected_session="byom-x",
+            on_heartbeat=lambda *args: chamadas.append(args),
+        )
+
+    assert chamadas == [
+        (0.0, 1, "initializing: waiting"),
+        (3.0, 2, "initializing: waiting"),
+        (6.0, 3, "initializing: waiting"),
+    ]
+
+
+def test_wait_ready_on_slow_cruza_180s_uma_vez_e_repete_a_cada_300(monkeypatch):
+    """O aviso lento dispara ao cruzar 180 s e só volta a marcar em 480 s."""
+    relogio = _Relogio()
+    monkeypatch.setattr(cli.time, "monotonic", relogio.monotonic)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: setattr(relogio, "t", relogio.t + 100.0))
+    monkeypatch.setattr(cli, "READY_POLL_S", 0)
+    monkeypatch.setattr(
+        cli,
+        "_daemon_status",
+        lambda cfg_, expected_session=None: {"worker": {"state": "initializing"}},
+    )
+    lentos: list[tuple] = []
+
+    with pytest.raises(TimeoutError):
+        cli._wait_ready(
+            config.Config(),
+            350.0,
+            expected_session="byom-x",
+            on_slow=lambda *args: lentos.append(args),
+        )
+
+    assert lentos == [(200.0, "initializing: waiting")]
+
+
+def test_up_interrompido_no_wait_ready_informa_etapa_tempo_e_tail_do_tee(monkeypatch):
+    """Ctrl+C em `[5/5]`: etapa + tempo + cauda do tee, cleanup na ordem atual."""
+    _install(monkeypatch, config.Config(proxy_port=_free_port(), tunnel_port=_free_port()))
+    monkeypatch.setattr(cli, "_register_daemon", lambda cfg_, state: None)
+    ordem: list[str] = []
+    monkeypatch.setattr(cli, "_terminate_local", lambda state: ordem.append("terminate_local"))
+    monkeypatch.setattr(
+        cli,
+        "_stop_allocation",
+        lambda name, endpoint="": ordem.append("stop_allocation") or True,
+    )
+    monkeypatch.setattr(
+        cli, "_wait_ready", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt())
+    )
+
+    resultado = runner.invoke(cli.app, ["up"])
+
+    assert resultado.exit_code in (1, 130)
+    # A ordem de teardown existente não mudou: o acréscimo é texto depois do
+    # "Interrupted..." e antes de qualquer cleanup.
+    assert ordem == ["terminate_local", "stop_allocation"]
+    saida = resultado.output
+    assert "Etapa atual: 5/5" in saida
+    assert "tempo decorrido" in saida
+    # Cauda do tee: a linha original de [4/5] + a repetição lida do arquivo.
+    assert saida.count("[4/5]") >= 2
+    tee = config.config_dir() / "logs" / "last-up.log"
+    assert tee.exists()
+    assert "[5/5]" in tee.read_text(encoding="utf-8")

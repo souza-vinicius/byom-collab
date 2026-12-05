@@ -30,7 +30,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
-from . import catalog, colab, config, dsh, llm_chat, opencode
+from . import catalog, colab, config, dsh, harness_state, llm_chat, opencode
 from . import mensagens as M
 
 # ---------------------------------------------------------------------------
@@ -441,10 +441,8 @@ def _comando_equivalente(acao_id: str, kwargs: dict[str, Any] | None = None) -> 
     aliases = {
         "profile_id": "profile",
         "gpu": "gpu",
-        "opencode_config": "opencode-config",
-        "dsh_config": "dsh-config",
     }
-    for chave in ("gpu", "profile_id", "opencode_config", "dsh_config"):
+    for chave in ("gpu", "profile_id"):
         if kwargs.get(chave) is not None:
             parts += ["--" + aliases[chave], str(kwargs[chave])]
     if kwargs.get("force"):
@@ -528,7 +526,7 @@ def _opcoes_up() -> dict[str, Any]:
     chave = "up_force" if state is not None else "up"
     if not _confirmar(chave, default=False):
         raise KeyboardInterrupt
-    return {"force": chave == "up_force", "opencode_config": None, "dsh_config": None}
+    return {"force": chave == "up_force"}
 
 
 def _mostrar_pre_acao(con: Console, acao_id: str) -> None:
@@ -1511,7 +1509,11 @@ def _mostrar_resultado(
         )
     con.print()
     if acao_id == "harness":
-        con.print("Dica na CLI: byom up (sincroniza OpenCode/dsh ao iniciar)", style="dim")
+        con.print(
+            "Dica na CLI: byom up não altera o harness; aplique as mudanças por aqui "
+            "e reinicie o agente",
+            style="dim",
+        )
     else:
         con.print(
             M.EQUIVALENTE_CLI.format(comando=_comando_equivalente(acao_id, kwargs_cli)),
@@ -2120,7 +2122,17 @@ def renderizar_instrucoes_harness(
 
 
 def _aplicar_harness_automatico(con: Console, harness_id: str, cfg: config.Config) -> bool:
-    """Configura automaticamente OpenCode ou dsh para usar o endpoint do Colab."""
+    """Configura automaticamente OpenCode ou dsh para usar o endpoint do Colab.
+
+    Grava antes o padrão anterior em `harness_state.json` (mesmo contrato do
+    sync que o `up` fazia): é isso que o `down` devolve depois.
+    """
+    anteriores = harness_state.capture(None, None)
+    if anteriores:
+        registro = harness_state.load() or {}
+        for chave, valor in anteriores.items():
+            registro.setdefault(chave, valor)
+        harness_state.save(registro)
     if harness_id == "opencode":
         try:
             res = opencode.sync_config(cfg)
@@ -2534,7 +2546,10 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
             # 5. Daemon + wait ready
             exec_etapas.iniciar(
                 4,
-                dica="Carregando o modelo na GPU. Quando terminar, a API responde sozinha.",
+                dica=(
+                    "Carregando o modelo na GPU. Quando terminar, a API responde sozinha. "
+                    "A primeira carga na T4 também compila kernels CUDA e pode levar ~5 min."
+                ),
             )
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 cli._register_daemon(cfg, state)
@@ -2547,11 +2562,19 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
             exec_etapas.concluir(4, "API respondendo")
         except KeyboardInterrupt:
             exec_etapas.registrar_log(buf.getvalue())
+            for idx, et in enumerate(exec_etapas.etapas):
+                if et.estado == "andamento":
+                    exec_etapas.atualizar_detalhe(
+                        idx,
+                        "cancelado; encerrando sessão no Colab..."
+                        if allocated
+                        else "cancelado",
+                    )
             if allocated:
                 # Mesmo teardown da CLI: `colab stop -s <nome>` não depende do
                 # state.json e é idempotente para uma sessão inexistente.
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    cli._stop_allocation(name)
+                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
                     if state is not None:
                         cli._terminate_local(state)
             else:
@@ -2562,10 +2585,15 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
             exec_etapas.registrar_log(str(exc))
             for idx, et in enumerate(exec_etapas.etapas):
                 if et.estado == "andamento":
-                    exec_etapas.falhar(idx, "falhou")
+                    exec_etapas.falhar(
+                        idx,
+                        "falhou; encerrando sessão no Colab..."
+                        if allocated
+                        else "falhou",
+                    )
             if allocated:
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    cli._stop_allocation(name)
+                    cli._stop_allocation(name, endpoint=state.endpoint if state else "")
                     if state is not None:
                         cli._terminate_local(state)
             else:
@@ -2645,6 +2673,36 @@ def _executar_chat(con: Console, cli: Any, estado: EstadoLocal) -> str:
         return "menu"
 
     cfg = _carregar_config(con)
+    status_payload = cli._daemon_status(cfg, expected_session=estado.sessao_nome or None)
+    if status_payload is not None:
+        worker = status_payload.get("worker") or {}
+        tunnel = status_payload.get("tunnel") or {}
+        worker_state = worker.get("state")
+        if worker_state == "initializing":
+            _renderizar_erro(
+                con,
+                "O modelo ainda não está pronto para conversar.",
+                "O worker remoto ainda está carregando o modelo na GPU "
+                "(HTTP 503: Model is not ready yet).",
+                "Aguarde a inicialização terminar ou use 'Verificar estado da sessão' "
+                "para acompanhar o estado do worker.",
+            )
+            return _perguntar_proximo_passo("chat", ler_estado_local())
+        if worker_state == "unavailable":
+            motivo = (
+                worker.get("error")
+                or tunnel.get("last_error")
+                or "O worker remoto está indisponível."
+            )
+            _renderizar_erro(
+                con,
+                "O modelo está indisponível nesta sessão.",
+                str(motivo),
+                "Use 'Verificar estado da sessão' para ver o diagnóstico "
+                "ou encerre a sessão e inicie novamente.",
+            )
+            return _perguntar_proximo_passo("chat", ler_estado_local())
+
     endpoint = f"http://127.0.0.1:{cfg.proxy_port}/v1"
     try:
         resultado = llm_chat.run_setup(url=endpoint, model_name=cfg.served_model_name)
@@ -2706,11 +2764,27 @@ def _executar_chat(con: Console, cli: Any, estado: EstadoLocal) -> str:
             duracao_s=time.monotonic() - inicio,
         )
     else:
+        stderr = resultado_chat.stderr or ""
+        if "Model is not ready yet" in stderr:
+            causa = (
+                "O modelo ainda está carregando na GPU do Colab "
+                "(HTTP 503: Model is not ready yet)."
+            )
+            acao = (
+                "Aguarde o carregamento terminar e confira em 'Verificar estado da sessão' "
+                "antes de abrir o chat."
+            )
+        elif "vLLM unavailable" in stderr:
+            causa = "O servidor do modelo no Colab encerrou ou falhou durante a execução."
+            acao = "Use 'Verificar estado da sessão' para ver o motivo ou reinicie a sessão."
+        else:
+            causa = "A API do modelo pode estar indisponível ou a sessão pode ter sido encerrada."
+            acao = "Use 'Verificar estado da sessão' para conferir o worker e o túnel."
         _renderizar_erro(
             con,
             f"O chat terminou com erro (código {codigo}).",
-            "A API do modelo pode estar indisponível ou a sessão pode ter sido encerrada.",
-            "Use 'Verificar estado da sessão' para conferir o worker e o túnel.",
+            causa,
+            acao,
             detalhes_tecnicos=resultado_chat.stderr,
         )
     return _perguntar_proximo_passo("chat", ler_estado_local())

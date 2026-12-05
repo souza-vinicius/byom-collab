@@ -30,6 +30,10 @@ _INFO_PREFIX = "[colab]"
 #: Prefix that `cli._new_session_name` gives every session created by byom.
 BYOM_SESSION_PREFIX = "byom-"
 
+#: Default timeout (seconds) for HTTP calls inside `google-colab-cli`, which
+#: otherwise leaves `timeout=None` and can hang indefinitely on `colab stop`.
+DEFAULT_REQUEST_TIMEOUT = "60"
+
 #: Escape ANSI (cores, cursor) que a CLI emite quando o stdout é um TTY.
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -147,12 +151,16 @@ def run(
 ) -> subprocess.CompletedProcess[bytes]:
     """Run the Colab CLI and return the raw result."""
     cmd = base_command() + args
+    env = {**os.environ}
+    env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
+    env.setdefault("PYTHONUNBUFFERED", "1")
     try:
         proc = subprocess.run(
             cmd,
             capture_output=True,
             timeout=timeout,
             check=False,
+            env=env,
         )
     except FileNotFoundError as exc:  # pragma: no cover - environment-dependent
         raise ColabNotInstalled(str(exc)) from exc
@@ -302,9 +310,10 @@ def find_by_endpoint(endpoint: str) -> SessionLine | None:
 
 def is_allocated(name: str, endpoint: str = "") -> bool:
     """Return True if the session (or its endpoint) still appears in `colab sessions`."""
-    if endpoint and find_by_endpoint(endpoint) is not None:
+    items = sessions()
+    if endpoint and any(line.endpoint == endpoint for line in items):
         return True
-    return find_by_name(name) is not None
+    return any(line.name == name for line in items)
 
 
 def orphan_assignments() -> list[SessionLine]:
