@@ -1102,11 +1102,19 @@ class _ReasoningStreamBridge:
         finished = choice.get("finish_reason") is not None
         modified = False
 
-        if isinstance(rc, str) and rc and (content is None or content == ""):
+        if isinstance(rc, str) and rc:
+            # O raciocínio entra SEMPRE no `content`. Quando o MESMO delta já traz
+            # a resposta, o bloco é fechado antes dela; antes, esse caso caía fora
+            # dos dois ramos e o pensamento sumia (ou vazava cru como
+            # `reasoning_content`, que o cliente `llm` não exibe).
             prefix = "<think>\n" if not self._in_reasoning else ""
-            self._in_reasoning = not finished
-            suffix = "\n</think>" if finished else ""
-            delta["content"] = f"{prefix}{rc}{suffix}"
+            if isinstance(content, str) and content:
+                self._in_reasoning = False
+                delta["content"] = f"{prefix}{rc}\n</think>\n\n{content}"
+            else:
+                self._in_reasoning = not finished
+                suffix = "\n</think>" if finished else ""
+                delta["content"] = f"{prefix}{rc}{suffix}"
             modified = True
         elif self._in_reasoning:
             if isinstance(content, str) and content:
