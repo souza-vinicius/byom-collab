@@ -81,6 +81,37 @@ def test_flash_attn_ausente_quando_o_perfil_nao_declara(build_module):
 
 
 # ---------------------------------------------------------------------------
+# Engram do Qwen4: mmap + lazy + override de tensor
+# ---------------------------------------------------------------------------
+
+
+def test_load_mode_lazy_mode_e_override_tensor_viram_flags(build_module):
+    argv = build_module.build_llama_args(
+        _cfg(
+            load_mode="mmap",
+            lazy_mode="on",
+            override_tensor=["per_layer_token_embd=CPU", r"blk\.3\.indexer=CPU"],
+        )
+    )
+
+    assert _valor(argv, "--load-mode") == "mmap"
+    assert _valor(argv, "--lazy-mode") == "on"
+    assert argv.count("-ot") == 2
+    primeira = argv.index("-ot")
+    assert argv[primeira + 1] == "per_layer_token_embd=CPU"
+    segunda = argv.index("-ot", primeira + 1)
+    assert argv[segunda + 1] == r"blk\.3\.indexer=CPU"
+
+
+def test_flags_do_engram_ausentes_quando_o_perfil_nao_declara(build_module):
+    argv = build_module.build_llama_args(_cfg())
+
+    assert "--load-mode" not in argv
+    assert "--lazy-mode" not in argv
+    assert "-ot" not in argv
+
+
+# ---------------------------------------------------------------------------
 # Sampling: temp/top_p/top_k/min_p + presença e repetição
 # ---------------------------------------------------------------------------
 

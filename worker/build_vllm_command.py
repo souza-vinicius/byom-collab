@@ -137,6 +137,15 @@ def build_llama_args(cfg: dict) -> list[str]:
     mmproj = worker.get("mmproj_pattern")
     if mmproj:
         args.extend(["--mmproj", _resolved("mmproj", str(mmproj))])
+    # Engram do Qwen4: pesos em mmap + engram lido sob demanda do SSD. O `-ot`
+    # manda o tensor `per_layer_token_embd.weight` para a CPU; o runtime ainda
+    # enxerga o arquivo, mas não o mantém residente na VRAM.
+    if worker.get("load_mode"):
+        args.extend(["--load-mode", str(worker["load_mode"])])
+    if worker.get("lazy_mode"):
+        args.extend(["--lazy-mode", str(worker["lazy_mode"])])
+    for override in worker.get("override_tensor") or []:
+        args.extend(["-ot", str(override)])
     spec = _spec(worker)
     if spec is not None:
         tipo = str(spec["type"])

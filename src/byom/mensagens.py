@@ -336,6 +336,7 @@ FAMILIAS_MODELOS: dict[str, str] = {
     "muse-glimmer-30b": "Muse Glimmer 30B",
     "qwen-image-2.1": "Qwen-Image-2.1",
     "qwen-image-2.1-turbo-uncensored": "Qwen-Image-2.1 Turbo Uncensored",
+    "qwen-image-2.1-omni-uncensored": "Qwen-Image-2.1 Omni Uncensored",
 }
 
 MODELOS_COM_VISAO: frozenset[str] = frozenset(
@@ -366,12 +367,22 @@ ROTULOS_VARIANTES: dict[tuple[str, str], str] = {
     ("qwen-image-2.1", "fp8-int8"): "8 bits (FP8)",
     ("qwen-image-2.1-turbo-uncensored", "q4k"): "4 bits (AD-Q4_K)",
     ("qwen-image-2.1-turbo-uncensored", "q8"): "8 bits (Q8_0)",
+    ("qwen-image-2.1-omni-uncensored", "q4km"): "4 bits (GGUF Q4_K_M)",
+    ("qwen-image-2.1-omni-uncensored", "q8"): "8 bits (GGUF Q8_0)",
     # Packs `.strata` do engine Strata: o número do pack diz o tamanho, não o
     # número de bits; o KV é de 8 bits nos três. O rótulo longo (com o card de
     # destino) fica no catálogo, onde há espaço.
     ("inkling-2-mini-strata", "sq10"): "SQ-10 • 8 bits",
     ("inkling-2-mini-strata", "sq15"): "SQ-15 • 8 bits",
     ("inkling-2-mini-strata", "sq20"): "SQ-20 v2 • 8 bits",
+    ("qwen4-35b-a3b", "iq4xs"): "UD-IQ4_XS • 4 bits",
+    ("qwen4-35b-a3b", "q3"): "UD-Q3_K_XL • 3 bits",
+    ("qwen4-35b-a3b", "q4"): "UD-Q4_K_XL • 4 bits",
+    ("qwen4-35b-a3b", "q6"): "UD-Q6_K_XL • 6 bits",
+    ("qwen4-35b-a3b", "ad-iq3s"): "AD-IQ3_S • 3 bits",
+    ("qwen4-35b-a3b", "ad-iq4xs"): "AD-IQ4_XS • 4 bits",
+    ("qwen4-35b-a3b", "ad-q4km"): "AD-Q4_K_M • 4 bits",
+    ("qwen4-35b-a3b", "ad-q6k"): "AD-Q6_K • 6 bits",
 }
 
 NOMES_RUNTIMES: dict[str, str] = {
@@ -425,6 +436,12 @@ DESCRICOES_PERFIS: dict[str, str] = {
     ),
     "qwen-image-2.1-turbo-uncensored-q8": (
         "Pipeline Turbo completo em 8 bits; requer L4 (24 GiB)."
+    ),
+    "qwen-image-2.1-omni-uncensored-q4km": (
+        "Pipeline Omni completo (encoder + denoiser) em 4 bits K-quant; cabe na T4."
+    ),
+    "qwen-image-2.1-omni-uncensored-q8": (
+        "Pipeline Omni completo em 8 bits; requer L4 (24 GiB)."
     ),
     "qwen3.8-27b-256k": ("Contexto completo de 256K para GPU A100 de 80 GiB (memória estendida)."),
     "qwen3.8-27b-32k": ("Perfil com contexto de 32K para GPU A100 padrão (40 GiB) ou L4."),
@@ -501,6 +518,16 @@ MOTIVOS_CONTEXTO_PERFIS: dict[str, str] = {
         "15,81 GiB de pesos (Q8_0 do encoder 8,11 + Q8_0 do denoiser 7,07 + VAE 0,63) "
         "+ 1,08 de visão + 2 de runtime = 18,89, mais 1,2 de folga = 20,09 <= 24 GiB da "
         "L4; a T4 (15 GiB utilizáveis) não comporta."
+    ),
+    "qwen-image-2.1-omni-uncensored-q4km": (
+        "9,48 GiB de pesos (Q4_K_M do denoiser 4,17 + encoder Qwen3-VL 8B 4,68 + "
+        "VAE 0,63) + 1,08 de visão + 2 de runtime = 12,56, mais 1,0 de folga = 13,56 "
+        "<= 15 GiB utilizáveis da T4."
+    ),
+    "qwen-image-2.1-omni-uncensored-q8": (
+        "12,47 GiB de pesos (Q8_0 do denoiser 7,16 + encoder Qwen3-VL 8B 4,68 + VAE "
+        "0,63) + 1,08 de visão + 2 de runtime = 15,55, mais 1,2 de folga = 16,75 "
+        "<= 24 GiB da L4; a T4 não comporta."
     ),
 }
 

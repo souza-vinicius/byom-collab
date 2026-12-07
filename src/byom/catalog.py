@@ -50,6 +50,12 @@ REASONING_SOURCE_QWEN38 = (
     "https://unsloth.ai/docs/models/qwen3.8.md (2026-11-23): "
     "'xhigh (default)' na lista de reasoning_effort e 'xhigh reasoning' nos benchmarks"
 )
+REASONING_SOURCE_QWEN4 = (
+    "https://unsloth.ai/docs/models/qwen4 (2026-12-04) e "
+    "https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/README.md (2026-12-07): "
+    "reasoning_effort default 'high' com níveis xhigh/high/low/off; o template "
+    "aceita enable_thinking=false como equivalente a off"
+)
 REASONING_SOURCE_MUSE = (
     "https://unsloth.ai/docs/models/muse-glimmer.md (2026-11-23): "
     "'Thinking Settings' com low/medium/high/xhigh e tabela de benchmarks "
@@ -101,6 +107,17 @@ GENERATION_SOURCE_IMAGE_TURBO = (
     "https://github.com/leejet/stable-diffusion.cpp/blob/0518b34/examples/"
     "server/api.md documenta `sample_params.custom_sigmas` (o número de "
     "sigmas determina os passos) dentro de `sd_cpp_extra_args`"
+)
+
+GENERATION_SOURCE_IMAGE_OMNI = (
+    "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized "
+    "(2026-12-04): o card fixa 35 passos, CFG 5.0, sampler `er_sde` com "
+    "`simple`, 768x1152 ou 1024x1024 e KV cache ligado; o modelo NÃO é "
+    "destilado para poucos passos. Equivalência com sd-server em "
+    "https://github.com/leejet/stable-diffusion.cpp/blob/master/examples/"
+    "server/api.md (2026-12-07): /v1/images/generations aceita "
+    "sd_cpp_extra_args dentro de prompt; steps -> sample_params.sample_steps, "
+    "guidance -> sample_params.guidance.txt_cfg"
 )
 
 GENERATION_DEFAULT_FIELDS = frozenset({"steps", "guidance", "sample_method", "custom_sigmas"})
@@ -273,6 +290,11 @@ class KvProfile:
 
     `bytes_per_elem` é o dtype nativo do config (`torch_dtype`); o fator do
     `kv_cache_dtype` do runtime entra depois, em `cache_gib`.
+
+    `indexer_rows`/`indexer_head_dim` cobrem o cache auxiliar do índice QSA do
+    Qwen4, que cresce por token nas camadas de atenção completa. O llama.cpp
+    guarda `indexer_rows` linhas de `indexer_head_dim` por célula (chave crua +
+    chave agrupada do k-pool) numa cache MQA de 1 cabeça; `0` = sem índice.
     """
 
     layers_full: int
@@ -281,6 +303,8 @@ class KvProfile:
     head_dim: int
     window: int
     bytes_per_elem: int = 2
+    indexer_rows: int = 0
+    indexer_head_dim: int = 0
     source: str = ""
     checked_at: str = ""
 
@@ -292,18 +316,28 @@ class KvProfile:
         """K + V de uma camada de atenção completa, em bytes por token."""
         return 2 * self.kv_heads * self.head_dim * bytes_per_elem
 
+    def indexer_bytes_per_token(self, bytes_per_elem: float) -> float:
+        """Cache do índice QSA de uma camada completa, em bytes por token."""
+        return self.indexer_rows * self.indexer_head_dim * bytes_per_elem
+
     def cache_gib(self, max_model_len: int, dtype_factor: float = 1.0) -> float:
         """KV em GiB, arredondado PARA CIMA no centésimo.
 
-        `2 (K,V) × kv_heads × head_dim × bytes × (full × ctx + local × min(ctx, janela))`.
-        Arredondar para cima é deliberado: o orçamento nunca pode prometer
-        memória a menos do que o runtime vai alocar.
+        `(2 × kv_heads × head_dim + indexer_rows × indexer_head_dim) × bytes ×
+        (full × ctx + local × min(ctx, janela))`, com o índice pago apenas nas
+        camadas de atenção completa. Arredondar para cima é deliberado: o
+        orçamento nunca pode prometer memória a menos do que o runtime aloca.
         """
         bytes_per_elem = self.bytes_per_elem * dtype_factor
         elementos = self.layers_full * max_model_len + self.layers_local * min(
             max_model_len, self.window
         )
-        bruto = self.bytes_per_token(bytes_per_elem) * elementos / GIB
+        bruto = (
+            self.bytes_per_token(bytes_per_elem) * elementos
+            + self.indexer_bytes_per_token(bytes_per_elem)
+            * self.layers_full
+            * max_model_len
+        ) / GIB
         return math.ceil(bruto * 100) / 100
 
 
@@ -373,6 +407,7 @@ STRATA_INKLING_SOURCE = "https://huggingface.co/strata-engine/Inkling-2-Mini-Str
 #: GitHub e foram conferidos com `sha256sum` nos dois tarballs.
 STRATA_ENGINE_SOURCE = "https://github.com/Niko1221/Strata/releases/tag/v0.2.23"
 QWEN38_SOURCE = "https://unsloth.ai/docs/models/qwen3.8.md"
+QWEN4_SOURCE = "https://unsloth.ai/docs/models/qwen4"
 GEMMA4_SOURCE = "https://unsloth.ai/docs/models/gemma-4.md"
 MUSE_SOURCE = "https://unsloth.ai/docs/models/muse-glimmer.md"
 IMAGE_SOURCE = "https://unsloth.ai/docs/models/qwen-image-2.1.md"
@@ -431,6 +466,37 @@ def qwen38_kv_profile() -> KvProfile:
         checked_at="2026-11-24",
     )
 
+
+#: Forma do KV do Qwen4-35B-A3B. `config.json`: 40 camadas com
+#: `full_attention_interval` 4 → 10 de atenção completa e 30 lineares,
+#: `num_key_value_heads` 2, `head_dim` 256, bfloat16 → 2 B. Por camada
+#: completa: 2 × 2 × 256 × 2 = 2 KiB/token; nas 10 = **20 KiB/token**. O índice
+#: QSA usa uma cache MQA de 1 cabeça × 128 dimensões em DUAS linhas por célula
+#: (chave crua + chave agrupada do k-pool) nas 10 camadas completas: 2 × 128 ×
+#: 2 = 512 B por camada, **5 KiB/token** no total. Soma: 25 KiB/token.
+QWEN4_KV_SOURCE = (
+    "https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/config.json (2026-12-07): "
+    "40 camadas, full_attention_interval=4, num_key_value_heads=2, head_dim=256, "
+    "bfloat16; cache do índice QSA em "
+    "https://github.com/ggml-org/llama.cpp/blob/b13054/src/llama-memory-hybrid-idx.cpp"
+)
+
+
+def qwen4_kv_profile() -> KvProfile:
+    """`ModelEntry.kv_shape` do Qwen4-35B-A3B (config.json, 2026-12-07)."""
+    return KvProfile(
+        layers_full=10,
+        layers_local=30,
+        kv_heads=2,
+        head_dim=256,
+        window=0,
+        bytes_per_elem=2,
+        indexer_rows=2,
+        indexer_head_dim=128,
+        source=QWEN4_KV_SOURCE,
+        checked_at="2026-12-07",
+    )
+
 #: Fonte de cada `ModelEntry.provider`: o card/repositório OFICIAL de quem
 #: desenvolve o modelo, todos conferidos em 2026-11-24. Regra do repositório:
 #: nome de empresa entra no catálogo só com fonte datada. Onde o card não cita
@@ -455,6 +521,11 @@ PROVIDER_SOURCES: dict[str, str] = {
         "https://huggingface.co/Qwen (2026-11-24): família Qwen, 'built by Alibaba "
         "Cloud'; https://huggingface.co/Qwen/Qwen3.8-27B é o repo oficial"
     ),
+    "qwen4-35b-a3b": (
+        "https://huggingface.co/Qwen/Qwen4-35B-A3B (2026-12-07) é o repo oficial da "
+        "família Qwen; https://huggingface.co/Qwen declara 'the large language model "
+        "family built by Alibaba Cloud'. As variantes uncensored são GGUFs da AtomicChat"
+    ),
     "gemma-4": (
         "https://huggingface.co/google/gemma-4-31B-it (2026-11-24): 'built by Google "
         "DeepMind' no card"
@@ -471,6 +542,11 @@ PROVIDER_SOURCES: dict[str, str] = {
         "https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo (2026-11-28): checkpoint "
         "oficial da família Qwen, 'built by Alibaba Cloud'; o encoder abliterado e as "
         "quantizações são da AtomicChat"
+    ),
+    "qwen-image-2.1-omni-uncensored": (
+        "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized "
+        "(2026-12-04): repo oficial da ChatR Labs; o card declara base "
+        "Qwen/Qwen-Image-2.1 e licença Qwen RESEARCH (não comercial)"
     ),
     "qwen3-tts": (
         "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice (2026-11-27) é "
@@ -507,6 +583,7 @@ PACKAGE_OWNER_NAMES: dict[str, str] = {
     "unsloth": "Unsloth",
     "atomicchat": "AtomicChat",
     "qwen": "Qwen (Alibaba Cloud)",
+    "chatrlabs": "ChatR Labs",
     "comfy-org": "Comfy-Org",
     "leejet": "leejet",
     "philbert440": "philbert440",
@@ -749,6 +826,110 @@ MODELS: tuple[ModelEntry, ...] = (
         reasoning_source=REASONING_SOURCE_QWEN38,
     ),
     ModelEntry(
+        "qwen4-35b-a3b", "Qwen4 35B-A3B", "llama-cpp",
+        (
+            Variant("iq4xs", "UD-IQ4_XS (4 bit)", 19.11, 32_768, "L4",
+                    context_doc=1_048_576,
+                    context_reason="19,11 GiB de pesos + 0,84 de visão + 2 de runtime + "
+                                   "0,79 de KV em 32K (25 KiB/token: 20 KiB nas 10 camadas "
+                                   "de atenção completa + 5 KiB do índice QSA) = 22,74, mais "
+                                   "1,2 de folga = 23,94 <= 24 GiB da L4; 64K (24,72) não cabe.",
+                    vision_gib=0.84,
+                    notes=("Shard 1 de 20.516.282.464 B = 19,11 GiB; o shard 2 é o engram "
+                           "`per_layer_token_embd.weight` de 11.520.258.240 B = 10,73 GiB.",)),
+            Variant("q3", "UD-Q3_K_XL (3 bit)", 18.03, 65_536, "L4",
+                    context_doc=1_048_576,
+                    context_reason="18,03 GiB de pesos + 0,84 de visão + 2 de runtime + "
+                                   "1,57 de KV em 64K = 22,44, mais 1,2 de folga = 23,64 "
+                                   "<= 24 GiB da L4; 128K (25,20) não cabe.",
+                    vision_gib=0.84,
+                    notes=("Shard 1 de 19.360.743.520 B = 18,03 GiB; engram de "
+                           "11.520.258.240 B = 10,73 GiB no shard 2.",)),
+            Variant("q4", "UD-Q4_K_XL (4 bit)", 23.02, 262_144, "A100-40",
+                    context_doc=1_048_576,
+                    context_reason="23,02 GiB de pesos + 0,84 de visão + 2 de runtime + "
+                                   "6,25 de KV em 256K = 32,11, mais 2,0 de folga = 34,11 "
+                                   "<= 40 GiB da A100-40; 512K (40,36) não cabe.",
+                    vision_gib=0.84,
+                    notes=("Shard 1 de 24.719.106.144 B = 23,02 GiB; engram de "
+                           "11.520.258.240 B = 10,73 GiB no shard 2.",)),
+            Variant("q6", "UD-Q6_K_XL (6 bit)", 28.36, 1_048_576, "A100-80",
+                    context_doc=1_048_576,
+                    context_reason="28,36 GiB de pesos + 0,84 de visão + 2 de runtime + "
+                                   "25,00 de KV em 1M = 56,20, mais 4,0 de folga = 60,20 "
+                                   "<= 80 GiB da A100-80.",
+                    vision_gib=0.84,
+                    notes=("Shard 1 de 30.450.999.392 B = 28,36 GiB; o engram de "
+                           "21.760.487.616 B = 20,27 GiB fica no shard 2.",)),
+            Variant("ad-iq3s", "AD-IQ3_S (3 bit, uncensored)", 18.19, 65_536, "L4",
+                    context_doc=1_048_576,
+                    context_reason="18,19 GiB de pesos (AD-IQ3_S, sem o engram de 10,75 GiB) "
+                                   "+ 0,84 de visão + 2 de runtime + 1,57 de KV em 64K = "
+                                   "22,60, mais 1,2 = 23,80 <= 24 GiB da L4.",
+                    vision_gib=0.84,
+                    notes=("`Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf` tem "
+                           "31.088.349.472 B = 28,95 GiB; o tensor PLE de 10,75 GiB fica "
+                           "no SSD, deixando 18,19 GiB residentes. Top-1 86,55%, KL "
+                           "0,1394 contra o BF16 (card AtomicChat, 2026-12-07).",)),
+            Variant("ad-iq4xs", "AD-IQ4_XS (4 bit, uncensored)", 21.04, 524_288, "A100-40",
+                    context_doc=1_048_576,
+                    context_reason="21,04 GiB de pesos (AD-IQ4_XS, sem o engram de 11,94 GiB) "
+                                   "+ 0,84 de visão + 2 de runtime + 12,50 de KV em 512K = "
+                                   "36,38, mais 2,0 = 38,38 <= 40 GiB da A100-40; 640K "
+                                   "(41,51) não cabe.",
+                    vision_gib=0.84,
+                    notes=("Arquivo de 35.430.220.064 B = 33,00 GiB; o PLE de 11,94 GiB "
+                           "fica no SSD, deixando 21,04 GiB residentes. Top-1 88,03%, KL "
+                           "0,1106 contra o BF16.",)),
+            Variant("ad-q4km", "AD-Q4_K_M (4 bit, uncensored)", 22.78, 262_144, "A100-40",
+                    context_doc=1_048_576,
+                    context_reason="22,78 GiB de pesos (AD-Q4_K_M, sem o engram de 13,13 GiB) "
+                                   "+ 0,84 de visão + 2 de runtime + 6,25 de KV em 256K = "
+                                   "31,87, mais 2,0 = 33,87 <= 40 GiB da A100-40.",
+                    vision_gib=0.84,
+                    notes=("Arquivo de 38.576.714.016 B = 35,93 GiB; o PLE de 13,13 GiB "
+                           "fica no SSD, deixando 22,78 GiB residentes. Top-1 88,77%, KL "
+                           "0,1048 contra o BF16.",)),
+            Variant("ad-q6k", "AD-Q6_K (6 bit, uncensored)", 30.13, 1_048_576, "A100-80",
+                    context_doc=1_048_576,
+                    context_reason="30,13 GiB de pesos (AD-Q6_K, sem o engram de 20,29 GiB) "
+                                   "+ 0,84 de visão + 2 de runtime + 25,00 de KV em 1M = "
+                                   "57,97, mais 4,0 = 61,97 <= 80 GiB da A100-80.",
+                    vision_gib=0.84,
+                    notes=("Dois shards (44.791.266.816 + 9.350.910.976 B = 50,42 GiB); o "
+                           "PLE de 20,29 GiB fica no shard 1 e é lido do SSD, deixando "
+                           "30,13 GiB residentes. Top-1 89,71%, KL 0,0950 contra o BF16.",)),
+        ),
+        QWEN4_SOURCE,
+        provider="Qwen (Alibaba Cloud)",
+        notes=(
+            "MoE multimodal de 35B totais/3B ativos, com 20B de n-gram embeddings "
+            "(engram), 2B de MTP e contexto nativo de 1.048.576 tokens "
+            "(`config.json`, 2026-12-07); Apache-2.0.",
+            "GGUF Unsloth: o shard 2 de cada quant é o engram e o `mmproj-BF16.gguf` "
+            "tem 902.822.144 B = 0,84 GiB. O engram fica em CPU/SSD com "
+            "`--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, então o "
+            "orçamento cobra só o shard 1 (pesos residentes).",
+            "MTP: todos os GGUFs Unsloth trazem a cabeça embutida; o argv usa "
+            "`--spec-type draft-mtp --spec-draft-n-max 2` (sem `-md`). Build fixada "
+            "`b13054` (2026-12-07), primeiro release com o arch `qwen4exp` do PR "
+            "#33626 e com `--load-mode`/`--lazy-mode`.",
+            "Sampling de thinking (default): 1.0/0.95/20/0.0; non-thinking: "
+            "0.7/0.80/20/0.0 + `presence_penalty` 1.5. `reasoning_effort` default "
+            "`high`; níveis xhigh/high/low/off (`enable_thinking=false` = off).",
+            "Variantes `ad-*`: GGUFs abliterados da AtomicChat sobre o mesmo base "
+            "Apache-2.0; o engram vem no mesmo arquivo e o orçamento cobra só os "
+            "tensores não-PLE (soma do header GGUF, 2026-12-07). Os perfis AD não "
+            "ligam MTP porque o card não documenta a cabeça.",
+            "Visão: `mmproj-BF16.gguf`; o MLX 4-bit é text-only e não tem perfil "
+            "(o byom roda em CUDA).",
+        ),
+        sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+        reasoning_effort="high",
+        reasoning_source=REASONING_SOURCE_QWEN4,
+        kv_shape=qwen4_kv_profile(),
+    ),
+    ModelEntry(
         "ternary-bonsai-2.5-27b", "Ternary Bonsai 2.5 27B", "llama-cpp",
         (
             Variant("q2", "Q2_0 • upstream", 7.15, 32_768, "T4",
@@ -967,6 +1148,53 @@ MODELS: tuple[ModelEntry, ...] = (
         generation_source=GENERATION_SOURCE_IMAGE_TURBO,
     ),
     ModelEntry(
+        "qwen-image-2.1-omni-uncensored", "Qwen-Image-2.1 Omni Uncensored", "image",
+        (
+            Variant("q4km", "GGUF Q4_K_M", 9.48, 0, "T4",
+                    notes=("ChatR Labs (consultado em 2026-12-07): "
+                           "`qwen-image-2.1-step90000-Q4_K_M.gguf` tem "
+                           "4.474.346.272 B = 4,17 GiB; o encoder Qwen3-VL 8B "
+                           "`Qwen3VL-8B-Instruct-Q4_K_M.gguf` tem 5.027.784.800 B = "
+                           "4,68 GiB; o VAE bf16 tem 675.509.688 B = 0,63 GiB.",
+                           "Soma dos três: 10.177.640.760 B = 9,48 GiB; + 1,08 de "
+                           "visão + 2 de runtime + 1,0 de folga = 13,56 <= 15 GiB "
+                           "utilizáveis da T4."),
+                    vision_gib=IMAGE_VISION_GIB),
+            Variant("q8", "GGUF Q8_0", 12.47, 0, "L4",
+                    notes=("ChatR Labs (consultado em 2026-12-07): "
+                           "`qwen-image-2.1-step90000-Q8_0.gguf` tem "
+                           "7.687.183.136 B = 7,16 GiB; o encoder Qwen3-VL 8B "
+                           "`Qwen3VL-8B-Instruct-Q4_K_M.gguf` tem 5.027.784.800 B = "
+                           "4,68 GiB; o VAE bf16 tem 675.509.688 B = 0,63 GiB.",
+                           "Soma dos três: 13.390.477.624 B = 12,47 GiB; + 1,08 de "
+                           "visão + 2 de runtime + 1,2 de folga = 16,75 <= 24 GiB da "
+                           "L4; a T4 (15 GiB utilizáveis) não comporta."),
+                    vision_gib=IMAGE_VISION_GIB),
+        ),
+        "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
+        provider="ChatR Labs",
+        notes=(
+            "Modelo de difusão (Qwen-Image-2.1 + adaptador Omni rank-128 em LoRA "
+            "1.0), vendido só como pesos quantizados; o encoder de texto, o "
+            "processador e o VAE vêm do Qwen/Qwen-Image-2.1.",
+            "GGUF: Q4_0 4.197.522.208, Q4_K_M 4.474.346.272, Q5_K_M "
+            "5.212.543.776, Q6_K 5.996.878.624, Q8_0 7.687.183.136 e BF16 "
+            "14.230.297.376 B (tree do HF, 2026-12-04). O catálogo serve Q4_K_M na "
+            "T4 e Q8_0 na L4; os outros ficam documentados sem perfil.",
+            "Schedule padrão: 35 passos, CFG 5.0, sampler `er_sde`/`simple` "
+            "(ComfyUI), 768x1152 ou 1024x1024, KV cache ligado. As LoRAs Turbo de "
+            "8/4 passos são arquivos separados (a de 4 passos tem 671.148.320 B) e "
+            "NÃO entram no orçamento padrão.",
+            "Licença: Qwen RESEARCH LICENSE AGREEMENT (não comercial); o card "
+            "declara `license: other`, `license_name: qwen-research`. Uso "
+            "comercial exige licença separada do Qwen.",
+            "O projeto Omni e as quantizações são da ChatR Labs; a base "
+            "Qwen-Image-2.1 é da Qwen/Alibaba Cloud.",
+        ),
+        generation_defaults={"steps": 35, "guidance": 5.0},
+        generation_source=GENERATION_SOURCE_IMAGE_OMNI,
+    ),
+    ModelEntry(
         "qwen3-tts", "Qwen3-TTS", "tts",
         (
             Variant(
@@ -1140,6 +1368,16 @@ PROFILE_CONTEXTS: tuple[ProfileContext, ...] = (
                    "15,81 GiB de pesos (Q8_0 do encoder 8,11 + Q8_0 do denoiser 7,07 + "
                    "VAE 0,63) + 1,08 de visão + 2 de runtime = 18,89, mais 1,2 de folga = "
                    "20,09 <= 24 GiB da L4; a T4 (15 GiB utilizáveis) não comporta."),
+    ProfileContext("qwen-image-2.1-omni-uncensored-q4km", "qwen-image-2.1-omni-uncensored",
+                   "q4km", 0, 1, "T4",
+                   "9,48 GiB de pesos (Q4_K_M do denoiser 4,17 + encoder Qwen3-VL 8B "
+                   "4,68 + VAE 0,63) + 1,08 de visão + 2 de runtime = 12,56, mais 1,0 "
+                   "de folga = 13,56 <= 15 GiB utilizáveis da T4."),
+    ProfileContext("qwen-image-2.1-omni-uncensored-q8", "qwen-image-2.1-omni-uncensored",
+                   "q8", 0, 1, "L4",
+                   "12,47 GiB de pesos (Q8_0 do denoiser 7,16 + encoder Qwen3-VL 8B "
+                   "4,68 + VAE 0,63) + 1,08 de visão + 2 de runtime = 15,55, mais 1,2 "
+                   "de folga = 16,75 <= 24 GiB da L4; a T4 não comporta."),
     ProfileContext("qwen3-tts-0.6b-customvoice", "qwen3-tts", "0.6b-customvoice", 0, 1,
                    "T4", "TTS não tem janela de chat; 1 é sentinela. 2,32 GiB de pesos + "
                          "2 de runtime + 6 de pipeline = 10,32, mais 1,0 de folga = 11,32 "
@@ -1163,6 +1401,39 @@ PROFILE_CONTEXTS: tuple[ProfileContext, ...] = (
                    "5,80 GiB de pesos (a cabeça MTP vem dentro do arquivo, então NÃO há "
                    "drafter separado na conta) + 0,59 de visão + 2 de runtime + 4,00 de KV "
                    "em 64K = 12,39, mais 1,0 de folga = 13,39 <= 15 GiB da T4."),
+    ProfileContext("qwen4-35b-a3b-iq4xs", "qwen4-35b-a3b", "iq4xs", 1_048_576, 32_768, "L4",
+                   "19,11 GiB de pesos + 0,84 de visão + 2 de runtime + 0,79 de KV em 32K "
+                   "(25 KiB/token: 20 KiB de atenção + 5 KiB do índice QSA) = 22,74, mais "
+                   "1,2 de folga = 23,94 <= 24 GiB da L4; 64K não cabe."),
+    ProfileContext("qwen4-35b-a3b-q3", "qwen4-35b-a3b", "q3", 1_048_576, 65_536, "L4",
+                   "18,03 GiB de pesos + 0,84 de visão + 2 de runtime + 1,57 de KV em 64K "
+                   "= 22,44, mais 1,2 de folga = 23,64 <= 24 GiB da L4; 128K não cabe."),
+    ProfileContext("qwen4-35b-a3b-q4", "qwen4-35b-a3b", "q4", 1_048_576, 262_144, "A100-40",
+                   "23,02 GiB de pesos + 0,84 de visão + 2 de runtime + 6,25 de KV em "
+                   "256K = 32,11, mais 2,0 de folga = 34,11 <= 40 GiB da A100-40; 512K "
+                   "não cabe."),
+    ProfileContext("qwen4-35b-a3b-q6", "qwen4-35b-a3b", "q6", 1_048_576, 1_048_576, "A100-80",
+                   "28,36 GiB de pesos + 0,84 de visão + 2 de runtime + 25,00 de KV em 1M "
+                   "= 56,20, mais 4,0 de folga = 60,20 <= 80 GiB da A100-80."),
+    ProfileContext("qwen4-35b-a3b-ad-iq3s", "qwen4-35b-a3b", "ad-iq3s", 1_048_576, 65_536, "L4",
+                   "18,19 GiB de pesos (AD-IQ3_S, sem o engram de 10,75 GiB) + 0,84 de "
+                   "visão + 2 de runtime + 1,57 de KV em 64K = 22,60, mais 1,2 = 23,80 "
+                   "<= 24 GiB da L4."),
+    ProfileContext("qwen4-35b-a3b-ad-iq4xs", "qwen4-35b-a3b", "ad-iq4xs", 1_048_576,
+                   524_288, "A100-40",
+                   "21,04 GiB de pesos (AD-IQ4_XS, sem o engram de 11,94 GiB) + 0,84 de "
+                   "visão + 2 de runtime + 12,50 de KV em 512K = 36,38, mais 2,0 = 38,38 "
+                   "<= 40 GiB da A100-40; 640K não cabe."),
+    ProfileContext("qwen4-35b-a3b-ad-q4km", "qwen4-35b-a3b", "ad-q4km", 1_048_576, 262_144,
+                   "A100-40",
+                   "22,78 GiB de pesos (AD-Q4_K_M, sem o engram de 13,13 GiB) + 0,84 de "
+                   "visão + 2 de runtime + 6,25 de KV em 256K = 31,87, mais 2,0 = 33,87 "
+                   "<= 40 GiB da A100-40."),
+    ProfileContext("qwen4-35b-a3b-ad-q6k", "qwen4-35b-a3b", "ad-q6k", 1_048_576, 1_048_576,
+                   "A100-80",
+                   "30,13 GiB de pesos (AD-Q6_K, sem o engram de 20,29 GiB) + 0,84 de "
+                   "visão + 2 de runtime + 25,00 de KV em 1M = 57,97, mais 4,0 = 61,97 "
+                   "<= 80 GiB da A100-80."),
 
 )
 
@@ -1393,6 +1664,12 @@ def kv_shape_note(model: ModelEntry | None) -> str:
             "lineares (estado recorrente fixo, sem KV por token)"
             if shape.window == 0
             else f"com janela de {shape.window} tokens"
+        )
+        + (
+            f"; índice QSA: {shape.indexer_rows}×{shape.indexer_head_dim} por "
+            "camada de atenção completa"
+            if shape.indexer_rows
+            else ""
         )
         + f"; fonte {shape.source} ({shape.checked_at})"
     )
@@ -1855,6 +2132,10 @@ def _check_kv_shape(model_id: str, shape: KvProfile) -> None:
         raise ValueError(f"kv_shape sem camadas: {model_id}")
     if shape.layers_local and shape.window < 0:
         raise ValueError(f"kv_shape com camadas locais e sem janela: {model_id}")
+    if shape.indexer_rows < 0 or shape.indexer_head_dim < 0:
+        raise ValueError(f"kv_shape com índice negativo: {model_id}")
+    if bool(shape.indexer_rows) != bool(shape.indexer_head_dim):
+        raise ValueError(f"kv_shape com índice incompleto: {model_id}")
     if not shape.source or not shape.checked_at:
         raise ValueError(f"kv_shape sem fonte datada: {model_id}")
 

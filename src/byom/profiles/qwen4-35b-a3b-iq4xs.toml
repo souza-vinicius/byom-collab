@@ -1,0 +1,53 @@
+name = "Qwen4 35B-A3B (UD-IQ4_XS, 32K)"
+description = "GGUF 4 bit recomendado para 24 GB: engram de 10,73 GiB no SSD, 32K na L4."
+opencode_output_limit = 8192
+runtime = "llama-cpp"
+catalog_model = "qwen4-35b-a3b"
+catalog_variant = "iq4xs"
+
+[config]
+model = "qwen4-35b-a3b"
+served_model_name = "qwen4-35b-a3b"
+max_model_len = 32768
+gpu = "L4"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = true
+tool_call_parser = "qwen3_coder"
+reasoning_parser = "qwen3"
+
+# b13054 (2026-12-07) é o primeiro release com o arch `qwen4exp` (PR #33626,
+# mergeado em 2026-12-03) e com `--load-mode`/`--lazy-mode`. Asset conferido em
+# 2026-12-07: 230.490.169 B, sha256 igual ao digest da API do GitHub. O shard 2
+# é o engram; os dois shards precisam ser baixados, por isso os dois padrões.
+[worker]
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_dir = "llama.cpp"
+model_repo = "unsloth/Qwen4-35B-A3B-GGUF"
+model_patterns = [
+  "UD-IQ4_XS/*-00001-of-00002.gguf",
+  "UD-IQ4_XS/*-00002-of-00002.gguf",
+]
+main_pattern = "UD-IQ4_XS/*-00001-of-00002.gguf"
+mmproj_pattern = "mmproj-BF16.gguf"
+llama_jinja = true
+load_mode = "mmap"
+lazy_mode = "on"
+override_tensor = ["per_layer_token_embd=CPU"]
+
+# Thinking (default): 1.0 / 0.95 / 20 / 0.0. O non-thinking do card usa
+# 0.7 / 0.80 / 20 / 0.0 + presence 1.5, mas este perfil serve thinking.
+[worker.sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+
+# MTP embutido no GGUF: sem arquivo -md; a página recomenda profundidade 2.
+[worker.spec]
+type = "draft-mtp"
+n_max = 2

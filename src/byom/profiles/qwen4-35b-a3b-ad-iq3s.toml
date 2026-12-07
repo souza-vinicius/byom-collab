@@ -1,0 +1,43 @@
+name = "Qwen4 35B-A3B Uncensored (AD-IQ3_S, 64K)"
+description = "Abliterado 3 bit da AtomicChat: engram de 10,75 GiB no SSD, 64K na L4."
+opencode_output_limit = 8192
+runtime = "llama-cpp"
+catalog_model = "qwen4-35b-a3b"
+catalog_variant = "ad-iq3s"
+
+[config]
+model = "qwen4-35b-a3b"
+served_model_name = "qwen4-35b-a3b-uncensored"
+max_model_len = 65536
+gpu = "L4"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = true
+tool_call_parser = "qwen3_coder"
+reasoning_parser = "qwen3"
+
+# A AtomicChat publica o mesmo arch `qwen4exp`, então o build b13054 serve.
+# O arquivo único tem 31.088.349.472 B = 28,95 GiB; o tensor PLE de 10,75 GiB
+# é lido do SSD e sobram 18,19 GiB residentes. Top-1 86,55% / KL 0,1394.
+[worker]
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_dir = "llama.cpp"
+model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+model_patterns = ["Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf"]
+main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf"
+mmproj_pattern = "mmproj-Qwen4-35B-A3B-BF16.gguf"
+llama_jinja = true
+load_mode = "mmap"
+lazy_mode = "on"
+override_tensor = ["per_layer_token_embd=CPU"]
+
+# Thinking default do Qwen4. O card não publica receita de non-thinking.
+[worker.sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0

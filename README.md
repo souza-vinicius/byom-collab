@@ -220,6 +220,8 @@ orçamento de `byom up` para filtrar a listagem; ele não altera a GPU declarada
 | Muse Glimmer 30B | Meta Superintelligence Lab | llama.cpp | 2 bit / 4 bit / 6 bit | 12 / 17 / 22 GiB | 131.072 (até 262.144) | 32.768 / 65.536 / 131.072 | L4 / A100 40 / A100 40 |
 | Qwen-Image-2.1 | Qwen (Alibaba Cloud) | image | INT8-ConvRot (12,07 GiB) / GGUF Q4_K (9,22 GiB) | 12,1 / 9,2 GiB | n/a | n/a | L4 / **T4** |
 | Qwen-Image-2.1 Turbo Uncensored | Qwen (Alibaba Cloud) | image | AD-Q4_K / Q8_0 (encoder abliterado + denoiser Turbo, AtomicChat) | 9,47 / 15,81 GiB | n/a | n/a | **T4** / L4 |
+| Qwen-Image-2.1 Omni Uncensored | ChatR Labs | image | GGUF Q4_K_M / Q8_0 (adaptador Omni + componentes Qwen-Image-2.1) | 9,48 / 12,47 GiB | n/a | n/a | **T4** / L4 |
+| Qwen4 35B-A3B | Qwen (Alibaba Cloud) | llama.cpp | UD-IQ4_XS / Q3_K_XL / Q4_K_XL / Q6_K_XL + AD-IQ3_S / AD-IQ4_XS / AD-Q4_K_M / AD-Q6_K | 18,0–30,1 GiB | 1.048.576 | 32.768 / 65.536 / 262.144 / 1.048.576 | **L4** / **L4** / **A100 40** / **A100 80** |
 | Inkling 2 Mini | Thinking Machines Lab | Strata (engine nativo) | packs SQ-10 / SQ-15 / SQv2-20 | 9,75 / 13,36 / 18,04 GiB | 1.000.000 | 32.768 | T4 / L4 / L4 |
 | Qwen3-TTS | Qwen (Alibaba Cloud) | tts | 0.6B CustomVoice (2,32 GiB) / 1.7B CustomVoice (4,21 GiB) | 2,3 / 4,2 GiB + pipeline | n/a | n/a (fala) | **T4** / **L4** |
 
@@ -570,7 +572,7 @@ onde `<endpoint>` é o segundo campo na saída de `colab sessions`.
 Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
 
 * **Valores documentados são dados do catálogo.** `reasoning_effort`,
-  `thinking_policy` do Gemma 4, `generation_defaults` do Qwen-Image e do Turbo
+  `thinking_policy` do Gemma 4, `generation_defaults` do Qwen-Image, do Turbo e do Omni
   (`steps`, `guidance` e, quando o checkpoint exige, `sample_method` e
   `custom_sigmas`) e ambos os
   números de contexto ficam em `src/byom/catalog.py`; os perfis os herdam e o
@@ -578,7 +580,7 @@ Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
   registradas no catálogo e nas tabelas acima. Nenhum perfil repete `medium`,
   `25`, `8` ou um máximo de contexto documentado.
 * **O contexto não é reduzido silenciosamente.** `PROFILE_CONTEXTS` lista todos
-  os 29 perfis com contexto doc, contexto servido, GPU e motivo. `byom models`
+  os 39 perfis com contexto doc, contexto servido, GPU e motivo. `byom models`
   imprime ambos; `check_fit` continua usando o valor servido de `config.toml`.
   Elevar um perfil ao máximo documentado sem uma GPU maior está explicitamente
   fora de escopo.
@@ -597,7 +599,9 @@ Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
   tratá-lo como variante do modelo de 25 passos faria o padrão do catálogo
   servir a agenda errada. `qwen-image-2.1-turbo-uncensored` tem
   `generation_defaults` próprios, e cada variante é o par encoder + denoiser
-  (AD-Q4_K na T4, Q8_0 na L4).
+  (AD-Q4_K na T4, Q8_0 na L4). O Omni da ChatR Labs é outra entrada própria:
+  adaptador rank-128 em LoRA 1.0, 35 passos, CFG 5.0 e licença de pesquisa
+  (não comercial).
 * **`state.json` corrompido bloqueia `up`.** Arquivo ausente significa "sem
   sessão"; arquivo ilegível ou inválido é erro. `up` também verifica
   `orphan_assignments()` tanto no caminho normal quanto com `--force` e
