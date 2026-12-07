@@ -142,3 +142,39 @@ def test_tela_chat_explica_config_invalida(isolated_home):
         tui._executar_chat(rec, cli, tui.ler_estado_local())
 
     assert "config.toml" in exc.value.acao
+
+
+# ---------------------------------------------------------------------------
+# Aborto por `_die` durante o `up`: causa legível, não a representação do Exit
+# ---------------------------------------------------------------------------
+def test_up_tui_explica_aborto_de_validacao_com_causa_legivel(monkeypatch, isolated_home):
+    """`typer.Exit` levantado por `_die` dentro do `try` deve usar o ramo do Exit.
+
+    `typer.Exit` herda de `RuntimeError`, que está em `UP_FAILURE_TYPES`: com o
+    ramo genérico antes, o usuário recebia `Causa: 1` (o `str` do Exit) em vez
+    da classificação ("já existe sessão registrada", órfãos, ...).
+    """
+    cfg = config.Config()
+    config.apply_profile(cfg, "gemma-4-12b-q4-gguf")
+    cfg.ssh_key_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.ssh_key_path.write_text("PRIVATE", encoding="utf-8")
+    config.save_config(cfg)
+    monkeypatch.setattr(cli.remote, "validate_ssh_key", lambda path: None)
+    # Nenhuma alocação pode acontecer: o aborto vem da validação local.
+    monkeypatch.setattr(
+        cli, "_create_colab_session", lambda *a, **k: pytest.fail("não deveria alocar")
+    )
+
+    def aborta(*args, **kwargs):
+        cli._die("Session 'byom-x' is already registered. Use `byom status` or `byom down`.")
+
+    monkeypatch.setattr(cli, "_prepare_session", aborta)
+    monkeypatch.setattr(tui, "_confirmar", lambda *a, **kw: True)
+    rec = tui.criar_console(width=100, height=30, record=True)
+
+    with pytest.raises(tui._ErroEtapa) as exc:
+        tui._executar_up(rec, cli, tui.ler_estado_local())
+
+    assert exc.value.falha.startswith("Não foi possível preparar a inicialização")
+    assert "already registered" in exc.value.causa or "registrada" in exc.value.causa
+    assert exc.value.causa != "1"

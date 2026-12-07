@@ -308,7 +308,7 @@ def profiles() -> None:
     """List available model profiles with inherited reasoning and both contexts."""
     pacotes = _package_owners()
     for profile in config.available_profiles():
-        context = profile.settings["max_model_len"]
+        context = profile.setting("max_model_len")
         reasoning = profile.settings.get("reasoning_effort") or (
             catalog.model_by_id(profile.catalog_model).reasoning_effort
             if profile.catalog_model
@@ -340,7 +340,7 @@ def gpus() -> None:
             profile.id,
             profile.catalog_model,
             profile.catalog_variant,
-            profile.settings["max_model_len"],
+            profile.setting("max_model_len"),
         )
         for profile in config.available_profiles()
         if profile.catalog_model

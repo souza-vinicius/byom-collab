@@ -1155,3 +1155,63 @@ async def test_gateway_converte_reasoning_content_em_bloco_think_no_stream(
             deltas.append(chunk["choices"][0]["delta"].get("content", ""))
 
     assert deltas == ["<think>\npasso 1", " e 2", "\n</think>\n\nOi!"]
+
+
+async def test_gateway_nao_perde_reasoning_quando_o_delta_traz_os_dois_campos(
+    gateway_module, shutdowns
+):
+    """Um delta com `reasoning_content` E `content` não pode descartar o pensamento.
+
+    O `delta.pop("reasoning_content")` acontecia antes dos testes: se o cliente
+    não estava em raciocínio e o `content` vinha preenchido, o evento passava
+    intacto e o pensamento sumia (nem virava bloco ` thinking`, nem era exibido).
+    """
+    class DeltaMistoVLLM(FakeVLLM):
+        def handler(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path != "/v1/chat/completions":
+                return super().handler(request)
+
+            async def body():
+                yield (
+                    b'data: {"choices":[{"index":0,"delta":'
+                    b'{"reasoning_content":"PENSAMENTO","content":"RESPOSTA"}}]}\n\n'
+                )
+                yield b"data: [DONE]\n\n"
+
+            return httpx.Response(
+                200, content=body(), headers={"content-type": "text/event-stream"}
+            )
+
+    fake = DeltaMistoVLLM()
+    app, gateway = build_app(gateway_module, fake, shutdowns)
+
+    async with (
+        with_loops(gateway),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 123)),
+            base_url="http://gateway",
+        ) as client,
+    ):
+        assert await wait_for(lambda: gateway.model_ready)
+        resp = await client.post(
+            "/v1/chat/completions",
+            json={"model": "m", "messages": [{"role": "user", "content": "oi"}], "stream": True},
+        )
+        assert resp.status_code == 200
+        text = resp.text
+
+    evento = next(
+        json.loads(linha[6:])
+        for linha in text.splitlines()
+        if linha.startswith("data: ") and linha != "data: [DONE]"
+    )
+    delta = evento["choices"][0]["delta"]
+    assert "reasoning_content" not in delta, "o campo cru não deve vazar para o cliente"
+    conteudo = delta.get("content", "")
+    assert "PENSAMENTO" in conteudo, "o pensamento não pode ser descartado"
+    assert "RESPOSTA" in conteudo, "a resposta não pode ser descartada"
+    # A resposta não pode ficar DENTRO do bloco de raciocínio: o fechamento vem
+    # entre as duas.
+    fecha = "\n</think>"
+    assert fecha in conteudo, "o bloco de raciocínio precisa ser fechado"
+    assert conteudo.index("PENSAMENTO") < conteudo.index(fecha) < conteudo.index("RESPOSTA")

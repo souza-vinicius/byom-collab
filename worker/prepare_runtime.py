@@ -114,23 +114,44 @@ def _model_path(root: Path, path: str) -> Path:
 
 
 def extract(archive: Path, dest: Path) -> None:
-    """Extraia tar.gz ou zip para dest, recusando caminhos fora de dest."""
+    """Extraia tar.gz ou zip para dest, recusando caminhos fora de dest.
+
+    Symlinks entram na checagem mesmo sem serem arquivos: o `extractall` os cria
+    antes de escrever, então um link apontando para fora do destino deixa um
+    arquivo comum de nome inofensivo (`escape/pwned.txt`) ser escrito lá. Por
+    isso todo membro é validado — nome E alvo do link.
+    """
     dest.mkdir(parents=True, exist_ok=True)
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
-            names = [name for name in zf.namelist() if not name.endswith("/")]
-            _check_members(dest, names)
+            _check_members(dest, [(name, None) for name in zf.namelist()])
             zf.extractall(dest)
     else:
         with tarfile.open(archive, "r:gz") as tf:
-            names = [member.name for member in tf.getmembers() if member.isfile()]
-            _check_members(dest, names)
+            _check_members(
+                dest,
+                [
+                    (member.name, member.linkname if member.issym() else None)
+                    for member in tf.getmembers()
+                ],
+            )
             tf.extractall(dest)
 
 
-def _check_members(dest: Path, names: list[str]) -> None:
-    for name in names:
+def _check_members(dest: Path, members: list[tuple[str, str | None]]) -> None:
+    """Valide cada membro: nome dentro do destino e link apontando para dentro."""
+    raiz = dest.resolve()
+    for name, linkname in members:
         _safe_join(dest, name)
+        if linkname is None:
+            continue
+        # O alvo é resolvido relativo ao diretório do próprio link, como o
+        # `extractall` faz; um alvo absoluto ou com `..` sairia do destino.
+        alvo = Path(linkname)
+        base = dest if alvo.is_absolute() else (dest / PurePosixPath(name).parent)
+        resolvido = (base / alvo).resolve()
+        if resolvido != raiz and raiz not in resolvido.parents:
+            raise ValueError(f"Unsafe link target in archive: {name!r} -> {linkname!r}")
 
 
 def find_binary(root: Path, name: str) -> Path:
