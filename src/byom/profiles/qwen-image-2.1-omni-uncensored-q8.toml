@@ -1,0 +1,41 @@
+name = "Qwen-Image-2.1 Omni Uncensored (GGUF Q8_0)"
+description = "Geração de imagens da ChatR Labs em L4 (24 GiB); POST /v1/images/generations, não chat."
+opencode_output_limit = 8192
+runtime = "image"
+catalog_model = "qwen-image-2.1-omni-uncensored"
+catalog_variant = "q8"
+
+[config]
+model = "qwen-image-2.1-omni-uncensored"
+served_model_name = "qwen-image-2.1-omni-uncensored"
+max_model_len = 1
+gpu = "L4"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = false
+tool_call_parser = ""
+reasoning_parser = ""
+
+[worker]
+# Mesmo build Unsloth cuda13 dos perfis de imagem do byom, conferido em
+# 2026-11-24. O Omni Q8_0 tem 7,16 GiB; com encoder Qwen3-VL 8B (4,68 GiB) e
+# VAE bf16 (0,63 GiB) somam 12,47 GiB, mais 1,08 de visão + 2 de runtime.
+binary_url = "https://github.com/unslothai/stable-diffusion.cpp/releases/download/master-982-0518b34-u27b9ddc/sd-master-982-0518b34-u27b9ddc-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip"
+binary_sha256 = "5129f05af93cac94f6e6182007ff9b18284fbea71f930f4b93360bc5a35d50a1"
+binary_dir = "sdcpp"
+model_patterns = ["chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized::qwen-image-2.1-step90000-Q8_0.gguf", "Comfy-Org/Qwen-Image-2.1::vae/qwen_image_2.1_vae_bf16.safetensors", "Qwen/Qwen3-VL-8B-Instruct-GGUF::Qwen3VL-8B-Instruct-Q4_K_M.gguf", "Qwen/Qwen3-VL-8B-Instruct-GGUF::mmproj-Qwen3VL-8B-Instruct-F16.gguf"]
+
+# Papéis explícitos, cada um virando uma flag do sd-server (--diffusion-model,
+# --vae, --llm e --llm_vision). O card da ChatR Labs (2026-12-04) manda buscar
+# encoder, processador e VAE no Qwen/Qwen-Image-2.1; o byom usa os mesmos
+# arquivos GGUF dos perfis de imagem da Qwen já conferidos.
+[worker.image_roles]
+diffusion = "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized::qwen-image-2.1-step90000-Q8_0.gguf"
+vae = "Comfy-Org/Qwen-Image-2.1::vae/qwen_image_2.1_vae_bf16.safetensors"
+text_encoder = "Qwen/Qwen3-VL-8B-Instruct-GGUF::Qwen3VL-8B-Instruct-Q4_K_M.gguf"
+# Edição de imagem: o projetor de visão do Qwen3-VL em `--llm_vision` vale só
+# para /v1/images/edits; o pipeline de geração não o carrega.
+vision = "Qwen/Qwen3-VL-8B-Instruct-GGUF::mmproj-Qwen3VL-8B-Instruct-F16.gguf"

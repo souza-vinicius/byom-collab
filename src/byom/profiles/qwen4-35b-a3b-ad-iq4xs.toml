@@ -1,0 +1,42 @@
+name = "Qwen4 35B-A3B Uncensored (AD-IQ4_XS, 512K)"
+description = "Abliterado 4 bit de 21,04 GiB residentes: 512K na A100-40 com o PLE no SSD."
+opencode_output_limit = 8192
+runtime = "llama-cpp"
+catalog_model = "qwen4-35b-a3b"
+catalog_variant = "ad-iq4xs"
+
+[config]
+model = "qwen4-35b-a3b"
+served_model_name = "qwen4-35b-a3b-uncensored"
+max_model_len = 524288
+gpu = "A100"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = true
+tool_call_parser = "qwen3_coder"
+reasoning_parser = "qwen3"
+
+# Build b13054 (2026-12-07), o mesmo dos perfis Unsloth. Arquivo de
+# 35.430.220.064 B = 33,00 GiB; o PLE de 11,94 GiB fica no SSD e sobram
+# 21,04 GiB residentes. Top-1 88,03% / KL 0,1106 contra o BF16.
+[worker]
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_dir = "llama.cpp"
+model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+model_patterns = ["Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf"]
+main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf"
+mmproj_pattern = "mmproj-Qwen4-35B-A3B-BF16.gguf"
+llama_jinja = true
+load_mode = "mmap"
+lazy_mode = "on"
+override_tensor = ["per_layer_token_embd=CPU"]
+
+[worker.sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0

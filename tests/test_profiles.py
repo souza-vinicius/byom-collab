@@ -42,6 +42,16 @@ PROFILE_IDS = {
     "inkling-2-mini-strata-sq20",
     "qwen3-tts-0.6b-customvoice",
     "qwen3-tts-1.7b-customvoice",
+    "qwen4-35b-a3b-iq4xs",
+    "qwen4-35b-a3b-q3",
+    "qwen4-35b-a3b-q4",
+    "qwen4-35b-a3b-q6",
+    "qwen4-35b-a3b-ad-iq3s",
+    "qwen4-35b-a3b-ad-iq4xs",
+    "qwen4-35b-a3b-ad-q4km",
+    "qwen4-35b-a3b-ad-q6k",
+    "qwen-image-2.1-omni-uncensored-q4km",
+    "qwen-image-2.1-omni-uncensored-q8",
 }
 
 #: Perfis que não entram nos aliases do OpenCode: imagem e TTS não conversam.
@@ -50,6 +60,8 @@ NON_CHAT_PROFILE_IDS = {
     "qwen-image-2.1-fp8",
     "qwen-image-2.1-turbo-uncensored-q4k",
     "qwen-image-2.1-turbo-uncensored-q8",
+    "qwen-image-2.1-omni-uncensored-q4km",
+    "qwen-image-2.1-omni-uncensored-q8",
     "qwen3-tts-0.6b-customvoice",
     "qwen3-tts-1.7b-customvoice",
 }
@@ -145,6 +157,58 @@ def test_perfis_llama_cpp_nao_declaram_kv_cache_dtype():
             assert "kv_cache_dtype" not in profile.settings, profile.id
         elif profile.runtime == "vllm":
             assert profile.settings.get("kv_cache_dtype") == "fp8", profile.id
+
+
+@pytest.mark.parametrize(
+    ("worker", "trecho"),
+    [
+        ({"lazy_mode": "on"}, "lazy_mode"),
+        ({"load_mode": "rapido"}, "load_mode"),
+        ({"load_mode": ["mmap"]}, "load_mode"),
+        ({"lazy_mode": "ligado", "load_mode": "mmap"}, "lazy_mode"),
+        ({"override_tensor": ["sem-igual"]}, "override_tensor"),
+        ({"override_tensor": []}, "override_tensor"),
+    ],
+)
+def test_flags_do_engram_invalidas_falham_antes_do_download(worker, trecho):
+    with pytest.raises(ValueError, match=trecho):
+        config._validate_llama_load_flags("teste.toml", worker)
+
+
+def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
+    cfg = config.Config()
+    config.apply_profile(cfg, "qwen4-35b-a3b-q4")
+    tar_path = tmp_path / "worker.tar.gz"
+    state = config.State(session="s", endpoint="", nonce="test", created_at="now")
+
+    cli._build_worker_tar(cfg, state, tar_path)
+
+    with tarfile.open(tar_path, "r:gz") as archive:
+        payload = json.load(archive.extractfile("session.json"))
+    assert payload["max_model_len"] == 262_144
+    assert payload["worker"]["load_mode"] == "mmap"
+    assert payload["worker"]["lazy_mode"] == "on"
+    assert payload["worker"]["override_tensor"] == ["per_layer_token_embd=CPU"]
+    assert payload["worker"]["spec"] == {"type": "draft-mtp", "n_max": 2}
+    assert payload["worker"]["mmproj_pattern"] == "mmproj-BF16.gguf"
+
+    session_file = tmp_path / "session.json"
+    session_file.write_text(json.dumps(payload), encoding="utf-8")
+    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    result = subprocess.run(
+        [sys.executable, str(command_script), str(session_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    args = shlex.split(result.stdout.removeprefix("exec ").strip())
+    assert args[args.index("--load-mode") + 1] == "mmap"
+    assert args[args.index("--lazy-mode") + 1] == "on"
+    assert args[args.index("-ot") + 1] == "per_layer_token_embd=CPU"
+    assert args[args.index("--spec-type") + 1] == "draft-mtp"
+    assert args[args.index("--spec-draft-n-max") + 1] == "2"
+    assert "--model-draft" not in args
+    assert args[args.index("--mmproj") + 1].endswith("mmproj-BF16.gguf")
 
 
 def test_perfis_nao_repetem_reasoning_nem_steps():

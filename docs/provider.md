@@ -36,7 +36,10 @@ Exemplo real: `Inkling 2 Mini` → fornecedor *Thinking Machines Lab*; pacote
 `inkling-2-mini-ad-*`. Mesmo modelo, receitas de quantização diferentes. Outro
 caso: `qwen-image-2.1-turbo-uncensored` → fornecedor *Qwen (Alibaba Cloud)*;
 pacote *AtomicChat* nos dois perfis, porque o denoiser Turbo e o encoder
-abliterado vêm dos repositórios da AtomicChat.
+abliterado vêm dos repositórios da AtomicChat. Terceiro caso:
+`qwen-image-2.1-omni-uncensored` → fornecedor *ChatR Labs*; pacote *ChatR Labs*
+nos dois perfis, porque o denoiser Omni e o adaptador rank-128 vêm do repositório
+da ChatR Labs.
 
 ## De onde vem o pacote
 
@@ -45,7 +48,7 @@ abliterado vêm dos repositórios da AtomicChat.
 | runtime | campo lido | exemplo |
 | :--- | :--- | :--- |
 | `llama-cpp` | `[worker].model_repo` | `unsloth/Inkling-2-Mini-GGUF` |
-| `image` | `[worker.image_roles].diffusion` | `leejet/Qwen-Image-2.1-GGUF`, `AtomicChat/Qwen-Image-2.1-Turbo-GGUF` |
+| `image` | `[worker.image_roles].diffusion` | `leejet/Qwen-Image-2.1-GGUF`, `AtomicChat/Qwen-Image-2.1-Turbo-GGUF`, `chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized` |
 | `vllm` | `[config].model` | `philbert440/Qwen3.8-27B-W4A16-AWQ` |
 
 `package_owner(spec)` fica só com a org (`org/repo::pattern` → `org`) e traduz via
