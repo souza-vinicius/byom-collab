@@ -300,6 +300,10 @@ WORKER_FIELDS = frozenset(
         "dspark",
         "llama_jinja",
         "flash_attn",
+        "parallel",
+        "batch_size",
+        "ubatch_size",
+        "cache_ram",
         "load_mode",
         "lazy_mode",
         "override_tensor",
@@ -362,6 +366,10 @@ STRATA_FORBIDDEN_WORKER: dict[str, str] = {
     "load_mode": "`--load-mode` é uma flag do llama.cpp; o engine Strata não a recebe",
     "lazy_mode": "`--lazy-mode` é uma flag do llama.cpp; o engine Strata não a recebe",
     "override_tensor": "`-ot` é uma flag do llama.cpp; o engine Strata não a recebe",
+    "parallel": "o Strata já fixa `--parallel 1` em build_strata_args",
+    "batch_size": "`-b` é uma flag do llama.cpp; o engine Strata não a recebe",
+    "ubatch_size": "`-ub` é uma flag do llama.cpp; o engine Strata não a recebe",
+    "cache_ram": "`--cache-ram` é uma flag do llama.cpp; o engine Strata não a recebe",
 }
 
 #: dtypes de KV que o runtime `strata` aceita declarar. O engine `strata-inkling`
@@ -376,7 +384,8 @@ STRATA_KV_DTYPES = frozenset({"fp8", "fp16"})
 #: Chaves aceitas em `[worker.spec]`. `drafter_pattern` dentro da spec é o
 #: arquivo separado (`-md`); fora dela, no `[worker]`, continua valendo para o
 #: `dspark` legado.
-SPEC_FIELDS = frozenset({"type", "n_min", "n_max", "p_min", "drafter_pattern"})
+SPEC_FIELDS = frozenset({"type", "n_min", "n_max", "p_min", "sampling", "drafter_pattern"})
+SPEC_SAMPLING_MODES = frozenset({"greedy", "probabilistic"})
 
 #: Tipos de spec cuja cabeça de rascunho vem embutida no arquivo principal, sem
 #: `-md`. Espelha `EMBEDDED_DRAFTER_SPEC_TYPES` de `worker/build_vllm_command.py`
@@ -459,6 +468,30 @@ def _validate_llama_load_flags(name: str, worker: dict) -> None:
             f"profile {name}: [worker].lazy_mode = {lazy_mode!r} requires "
             "load_mode = 'mmap' (lazy loading reads weights from the mmap)"
         )
+    for key in ("parallel", "batch_size", "ubatch_size"):
+        if key not in worker:
+            continue
+        val = worker[key]
+        if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+            raise ValueError(
+                f"Invalid [worker].{key} in {name}: {val!r}; expected an int >= 1"
+            )
+    if (
+        "batch_size" in worker
+        and "ubatch_size" in worker
+        and worker["ubatch_size"] > worker["batch_size"]
+    ):
+        raise ValueError(
+            f"Invalid [worker].ubatch_size in {name}: {worker['ubatch_size']} "
+            f"cannot exceed batch_size ({worker['batch_size']})"
+        )
+    if "cache_ram" in worker:
+        cram = worker["cache_ram"]
+        if isinstance(cram, bool) or not isinstance(cram, int) or cram < -1:
+            raise ValueError(
+                f"Invalid [worker].cache_ram in {name}: {cram!r}; "
+                "expected an int >= -1 (0 disables RAM prompt cache, -1 unlimited)"
+            )
     overrides = worker.get("override_tensor")
     if overrides is None:
         return
@@ -520,6 +553,13 @@ def _validate_spec(
         valor = spec["p_min"]
         if isinstance(valor, bool) or not isinstance(valor, int | float) or not 0 <= valor <= 1:
             raise ValueError(f"{name}: [worker.spec].p_min must be a probability 0..1: {valor!r}")
+    if "sampling" in spec:
+        modo = spec["sampling"]
+        if not isinstance(modo, str) or modo not in SPEC_SAMPLING_MODES:
+            raise ValueError(
+                f"{name}: [worker.spec].sampling must be one of "
+                f"{', '.join(sorted(SPEC_SAMPLING_MODES))}: {modo!r}"
+            )
     drafter = spec.get("drafter_pattern")
     if drafter is not None and (not isinstance(drafter, str) or not drafter.strip()):
         raise ValueError(f"{name}: [worker.spec].drafter_pattern must be a file pattern")
@@ -667,7 +707,15 @@ def available_profiles(directory: Path | None = None) -> list[Profile]:
         elif runtime == "llama-cpp":
             _validate_llama_load_flags(path.name, worker)
         else:
-            for key in ("load_mode", "lazy_mode", "override_tensor"):
+            for key in (
+                "load_mode",
+                "lazy_mode",
+                "override_tensor",
+                "parallel",
+                "batch_size",
+                "ubatch_size",
+                "cache_ram",
+            ):
                 if key in worker:
                     raise ValueError(
                         f"profile {path.name}: [worker] {key} is only valid for "
