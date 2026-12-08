@@ -267,6 +267,18 @@ class Profile:
     def opencode_model(self) -> str:
         return f"byom/{self.id}"
 
+    def setting(self, key: str) -> Any:
+        """Valor efetivo de um campo de `[config]`: o declarado ou o default.
+
+        `settings` é o dict CRU do TOML — um perfil pode omitir qualquer campo
+        (o `Config` tem default). Ler `settings["chave"]` direto estourava
+        `KeyError`, que nenhum chamador captura: `load_profile`, `configure` e
+        `up` esperam `ValueError`, e a TUI só falharia na renderização.
+        """
+        if key in self.settings:
+            return self.settings[key]
+        return getattr(Config(), key)
+
 
 #: Chaves aceitas na tabela [worker] de um perfil. Valores são strings ou
 #: listas de strings; nada é interpretado como código.
@@ -288,6 +300,9 @@ WORKER_FIELDS = frozenset(
         "dspark",
         "llama_jinja",
         "flash_attn",
+        "load_mode",
+        "lazy_mode",
+        "override_tensor",
         "chat_template_kwargs",
         "sampling",
         "spec",
@@ -305,6 +320,11 @@ WORKER_FIELDS = frozenset(
         "vllm_omni_spec",
     }
 )
+
+#: Valores de `--load-mode` e `--lazy-mode` do llama.cpp b13054. `lazy-mode`
+#: `on`/`auto` exige pesos em mmap: o runtime recusa a combinação sem ele.
+LOAD_MODES = frozenset({"auto", "none", "mmap", "mlock", "mmap+mlock", "dio"})
+LAZY_MODES = frozenset({"on", "auto", "off"})
 
 #: Componentes que um perfil `strata` PRECISA fixar: sem URL+sha256 dos dois
 #: tarballs da release não há como servir (o engine não é instalável por pip) e
@@ -339,6 +359,9 @@ STRATA_FORBIDDEN_WORKER: dict[str, str] = {
         "no Strata o leitor de imagem é o shard `--vision <arquivo>.strata`, que "
         "esta versão não baixa"
     ),
+    "load_mode": "`--load-mode` é uma flag do llama.cpp; o engine Strata não a recebe",
+    "lazy_mode": "`--lazy-mode` é uma flag do llama.cpp; o engine Strata não a recebe",
+    "override_tensor": "`-ot` é uma flag do llama.cpp; o engine Strata não a recebe",
 }
 
 #: dtypes de KV que o runtime `strata` aceita declarar. O engine `strata-inkling`
@@ -407,6 +430,55 @@ PROFILE_FIELDS = frozenset(
         "reasoning_parser",
     }
 )
+
+
+def _validate_llama_load_flags(name: str, worker: dict) -> None:
+    """Valida `load_mode`/`lazy_mode`/`override_tensor` antes do download.
+
+    O llama.cpp só aceita `--lazy-mode on|auto` com `--load-mode mmap`; falhar
+    aqui evita subir a VM e baixar dezenas de GiB para o servidor recusar o argv.
+    """
+    load_mode = worker.get("load_mode")
+    if load_mode is not None and (
+        not isinstance(load_mode, str) or load_mode not in LOAD_MODES
+    ):
+        raise ValueError(
+            f"Invalid [worker].load_mode in {name}: {load_mode!r}; "
+            f"expected one of {', '.join(sorted(LOAD_MODES))}"
+        )
+    lazy_mode = worker.get("lazy_mode")
+    if lazy_mode is not None and (
+        not isinstance(lazy_mode, str) or lazy_mode not in LAZY_MODES
+    ):
+        raise ValueError(
+            f"Invalid [worker].lazy_mode in {name}: {lazy_mode!r}; "
+            f"expected one of {', '.join(sorted(LAZY_MODES))}"
+        )
+    if lazy_mode in {"on", "auto"} and load_mode != "mmap":
+        raise ValueError(
+            f"profile {name}: [worker].lazy_mode = {lazy_mode!r} requires "
+            "load_mode = 'mmap' (lazy loading reads weights from the mmap)"
+        )
+    overrides = worker.get("override_tensor")
+    if overrides is None:
+        return
+    if not isinstance(overrides, list) or not overrides:
+        raise ValueError(
+            f"profile {name}: [worker].override_tensor must be a non-empty list "
+            "of 'pattern=device' strings (e.g. per_layer_token_embd=CPU)"
+        )
+    for item in overrides:
+        if not isinstance(item, str) or "=" not in item:
+            raise ValueError(
+                f"Invalid [worker].override_tensor in {name}: {item!r}; "
+                "expected 'pattern=device'"
+            )
+        pattern, _, device = item.partition("=")
+        if not pattern.strip() or not device.strip():
+            raise ValueError(
+                f"Invalid [worker].override_tensor in {name}: {item!r}; "
+                "pattern and device cannot be empty"
+            )
 
 
 def _validate_spec(
@@ -569,10 +641,15 @@ def available_profiles(directory: Path | None = None) -> list[Profile]:
             if not variant.available:
                 raise ValueError(f"{path.name} references an unavailable catalog variant")
             limite = catalog.context_limit(catalog_model, catalog_variant)
-            if limite and settings["max_model_len"] > limite:
+            # `settings` é o dict cru do TOML: a chave pode estar ausente (o
+            # `Config` tem default). O acesso direto virava KeyError, que nenhum
+            # chamador captura — `load_profile`, `configure` e `up` esperam
+            # ValueError.
+            contexto_declarado = settings.get("max_model_len") or DEFAULTS["max_model_len"]
+            if limite and contexto_declarado > limite:
                 raise ValueError(
                     f"Invalid values in {path.name}: max_model_len "
-                    f"{settings['max_model_len']} acima do máximo servido por "
+                    f"{contexto_declarado} acima do máximo servido por "
                     f"{catalog_model}:{catalog_variant} ({limite} tokens)"
                 )
         worker = raw.get("worker", {})
@@ -587,6 +664,15 @@ def available_profiles(directory: Path | None = None) -> list[Profile]:
             )
         if runtime == "strata":
             _validate_strata_worker(path.name, worker)
+        elif runtime == "llama-cpp":
+            _validate_llama_load_flags(path.name, worker)
+        else:
+            for key in ("load_mode", "lazy_mode", "override_tensor"):
+                if key in worker:
+                    raise ValueError(
+                        f"profile {path.name}: [worker] {key} is only valid for "
+                        "runtime 'llama-cpp'"
+                    )
         if runtime == "tts":
             deploy = worker.get("deploy_config")
             if deploy is not None and (

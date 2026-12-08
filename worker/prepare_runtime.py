@@ -73,6 +73,17 @@ STRATA_MIN_NVIDIA_DRIVER = "575.51"
 def download(url: str, dest: Path, sha256: str | None = None) -> Path:
     """Baixe um artefato e valide o digest quando a fonte o fornece."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file():
+        if sha256:
+            if sha256_file(dest).lower() == sha256.lower():
+                return dest
+            dest.unlink(missing_ok=True)
+        elif dest.stat().st_size > 0:
+            # A escrita acontece em `dest.part` e só vai para `dest` via os.replace
+            # após o EOF, então um arquivo não vazio já foi baixado por completo.
+            return dest
+        else:
+            dest.unlink(missing_ok=True)
     digest = hashlib.sha256()
     tmp = dest.with_name(dest.name + ".part")
     with urllib.request.urlopen(url, timeout=120) as response, tmp.open("wb") as handle:
@@ -82,7 +93,7 @@ def download(url: str, dest: Path, sha256: str | None = None) -> Path:
                 break
             digest.update(chunk)
             handle.write(chunk)
-    if sha256 and digest.hexdigest() != sha256:
+    if sha256 and digest.hexdigest().lower() != sha256.lower():
         tmp.unlink(missing_ok=True)
         raise ValueError(f"sha256 mismatch for {url}: {digest.hexdigest()} != {sha256}")
     os.replace(tmp, dest)
@@ -103,23 +114,44 @@ def _model_path(root: Path, path: str) -> Path:
 
 
 def extract(archive: Path, dest: Path) -> None:
-    """Extraia tar.gz ou zip para dest, recusando caminhos fora de dest."""
+    """Extraia tar.gz ou zip para dest, recusando caminhos fora de dest.
+
+    Symlinks entram na checagem mesmo sem serem arquivos: o `extractall` os cria
+    antes de escrever, então um link apontando para fora do destino deixa um
+    arquivo comum de nome inofensivo (`escape/pwned.txt`) ser escrito lá. Por
+    isso todo membro é validado — nome E alvo do link.
+    """
     dest.mkdir(parents=True, exist_ok=True)
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
-            names = [name for name in zf.namelist() if not name.endswith("/")]
-            _check_members(dest, names)
+            _check_members(dest, [(name, None) for name in zf.namelist()])
             zf.extractall(dest)
     else:
         with tarfile.open(archive, "r:gz") as tf:
-            names = [member.name for member in tf.getmembers() if member.isfile()]
-            _check_members(dest, names)
+            _check_members(
+                dest,
+                [
+                    (member.name, member.linkname if member.issym() else None)
+                    for member in tf.getmembers()
+                ],
+            )
             tf.extractall(dest)
 
 
-def _check_members(dest: Path, names: list[str]) -> None:
-    for name in names:
+def _check_members(dest: Path, members: list[tuple[str, str | None]]) -> None:
+    """Valide cada membro: nome dentro do destino e link apontando para dentro."""
+    raiz = dest.resolve()
+    for name, linkname in members:
         _safe_join(dest, name)
+        if linkname is None:
+            continue
+        # O alvo é resolvido relativo ao diretório do próprio link, como o
+        # `extractall` faz; um alvo absoluto ou com `..` sairia do destino.
+        alvo = Path(linkname)
+        base = dest if alvo.is_absolute() else (dest / PurePosixPath(name).parent)
+        resolvido = (base / alvo).resolve()
+        if resolvido != raiz and raiz not in resolvido.parents:
+            raise ValueError(f"Unsafe link target in archive: {name!r} -> {linkname!r}")
 
 
 def find_binary(root: Path, name: str) -> Path:

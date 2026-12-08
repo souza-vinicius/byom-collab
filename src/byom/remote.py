@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
+import queue
 import shlex
+import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -53,6 +57,93 @@ Forward = tuple[int, int]
 
 class RemoteError(RuntimeError):
     """Error raised when a VM operation fails."""
+
+
+def _process_table() -> list[tuple[int, str]]:
+    """`(pid, args)` de todo processo visível, para achar mestres ssh órfãos.
+
+    `ps -Ao pid=,args=` sem largura fixa não trunca a linha quando a saída é
+    capturada por pipe. Linha sem pid numérico é ignorada; sem `ps` (ou sem
+    permissão), a tabela é vazia e nenhuma varredura mata nada.
+    """
+    try:
+        proc = subprocess.run(
+            ["ps", "-Ao", "pid=,args="],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+    rows: list[tuple[int, str]] = []
+    for line in proc.stdout.decode(errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        pid_text, _, args = line.partition(" ")
+        try:
+            pid = int(pid_text)
+        except ValueError:
+            continue
+        rows.append((pid, args))
+    return rows
+
+
+def _master_flags(args: str) -> bool:
+    """True when the argv belongs to a ControlMaster (`-M -fN`), not a plain client."""
+    return "-M " in args or "-fN" in args
+
+
+def reap_tunnel_masters(forwards: Sequence[tuple[int, int]], config_dir: Path) -> int:
+    """SIGTERM/SIGKILL os mestres ssh órfãos do byom que seguram `forwards`.
+
+    Um `up` interrompido com Ctrl+C mata o daemon antes do master detached
+    (`ssh -M -fN -S <config_dir>/cm-<sessão>-tunnel.sock -L ...`): sem o
+    transporte da VM o `ssh -O exit` não termina o processo, que continua em
+    LISTEN na porta local por 80-120 s e faz o próximo `up` recusar em
+    `_check_proxy_port` sem `state.json` para limpar.
+
+    Só conta processo cuja argv junta os três sinais do byom: o socket sob
+    `config_dir` (`cm-`), o forward `-L 127.0.0.1:<porta local>:` de uma das
+    portas pedidas e uma flag de master. Processo sem essa assinatura nunca é
+    tocado. Devolve quantos processos receberam sinal.
+    """
+    signature = f"{config_dir}/cm-"
+
+    def _matching() -> list[int]:
+        """Pids cuja argv junta os três sinais: socket `cm-`, forward pedido, flag de master."""
+        found: list[int] = []
+        for pid, args in _process_table():
+            if signature not in args or not _master_flags(args):
+                continue
+            if not any(f"-L 127.0.0.1:{local}:" in args for local, _ in forwards):
+                continue
+            found.append(pid)
+        return found
+
+    targets = _matching()
+    signaled = 0
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            signaled += 1
+        except (ProcessLookupError, OSError):
+            continue
+    if not targets:
+        return 0
+    time.sleep(1.0)
+    # Revalida a argv antes do SIGKILL: um pid morto pelo TERM pode ser
+    # reutilizado por processo alheio no intervalo, e só a assinatura original
+    # autoriza o golpe final (mesma reconsulta que `Remote.stop()` faz por giro).
+    survivors = set(_matching())
+    for pid in targets:
+        if pid not in survivors:
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            continue
+    return signaled
 
 
 def validate_ssh_key(path: Path) -> str | None:
@@ -318,6 +409,7 @@ class Remote:
                     stderr=subprocess.DEVNULL,
                     timeout=MASTER_TIMEOUT_S,
                     check=False,
+                    start_new_session=True,
                 )
             except subprocess.TimeoutExpired:
                 reason = f"connection did not return within {int(MASTER_TIMEOUT_S)}s"
@@ -357,8 +449,21 @@ class Remote:
             return False
         return proc.returncode == 0
 
+    def master_pids(self) -> list[int]:
+        """PIDs whose argv carries this socket **and** master flags.
+
+        O mestre detached sobrevive ao `ssh -O exit` quando o transporte da VM
+        já caiu; a assinatura na argv (`-S <socket>` + `-M`/`-fN`) é o único
+        jeito de achá-lo depois que o socket de controle está irrecuperável.
+        Clientes `ssh` comuns usam o mesmo `-S` e ficam de fora.
+        """
+        token = f"-S {self.socket}"
+        return [
+            pid for pid, args in _process_table() if token in args and _master_flags(args)
+        ]
+
     def stop(self) -> None:
-        """Stop the master and remove the socket. Idempotent."""
+        """Stop the master, reap orphans holding the socket, remove it. Idempotent."""
         if self.socket.exists():
             with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                 subprocess.run(
@@ -369,6 +474,23 @@ class Remote:
                     timeout=STOP_TIMEOUT_S,
                     check=False,
                 )
+        # O `-O exit` pode falar em silêncio (transporte morto, master de outra
+        # sessão dono do socket): varre a tabela de processos e derruba quem
+        # ainda segura o socket, SIGTERM primeiro e SIGKILL no fim do prazo.
+        # Sem socket o scan ainda vale: um `up` interrompido unlinkou o socket
+        # e deixou o master detached escutando na porta do túnel.
+        deadline = time.monotonic() + STOP_TIMEOUT_S
+        while True:
+            pids = self.master_pids()
+            if not pids or time.monotonic() >= deadline:
+                break
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.kill(pid, signal.SIGTERM)
+            time.sleep(0.5)
+        for pid in self.master_pids():
+            with contextlib.suppress(ProcessLookupError, OSError):
+                os.kill(pid, signal.SIGKILL)
         self._clear_socket()
         self._forwards = ()
 
@@ -380,15 +502,26 @@ class Remote:
         timeout: float = DEFAULT_TIMEOUT_S,
         check: bool = True,
         input_bytes: bytes | None = None,
+        on_line: Callable[[str], None] | None = None,
     ) -> RemoteResult:
         """Run a shell command on the VM.
 
         Commands that leave background processes must redirect their output
         (`>/path/log 2>&1 </dev/null &`): a process inheriting the channel
         output keeps the connection open, and only the timeout ends the wait.
+
+        `on_line` (ignored when `input_bytes` is set, e.g. uploads) switches
+        this command to line-by-line reading so a UI can echo the output while
+        it runs — the reason the branch exists: `byom up --verbose` shows
+        `bootstrap.sh` live without changing the command, the args, the
+        timeout or any failure text. Without `on_line` the capture path below
+        runs exactly as before.
         """
         if not self.alive():
             raise RemoteError("SSH connection to the VM is not active")
+
+        if on_line is not None and input_bytes is None:
+            return self._run_streaming(command, timeout=timeout, check=check, on_line=on_line)
 
         kwargs: dict[str, object] = {}
         if input_bytes is None:
@@ -408,6 +541,79 @@ class Remote:
             raise RemoteError(f"`{command}` timed out on the VM after {int(timeout)}s") from exc
 
         output = (proc.stdout + proc.stderr).decode(errors="replace")
+        result = RemoteResult(returncode=proc.returncode, output=output)
+        if check and not result.ok:
+            raise RemoteError(
+                f"Remote command failed (exit code {result.returncode}): {colab.tail(output)}"
+            )
+        return result
+
+    def _run_streaming(
+        self,
+        command: str,
+        *,
+        timeout: float,
+        check: bool,
+        on_line: Callable[[str], None],
+    ) -> RemoteResult:
+        """Same command, same texts: only the local read of the output changes.
+
+        Echoes each line through `on_line` and accumulates the identical
+        `RemoteResult`. A reader thread parks on `readline` so the deadline
+        stays enforceable while the channel is silent; on expiry the process
+        is killed and the `RemoteError` message is byte-identical to the
+        capture path's.
+        """
+        proc = subprocess.Popen(
+            self.client_command(command),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            errors="replace",
+        )
+        filas: queue.Queue[str | None] = queue.Queue()
+
+        def _leitor() -> None:
+            try:
+                while True:
+                    linha = proc.stdout.readline()
+                    if not linha:
+                        break
+                    filas.put(linha)
+            finally:
+                filas.put(None)  # sentinela de EOF
+
+        thread = threading.Thread(target=_leitor, daemon=True)
+        thread.start()
+        partes: list[str] = []
+
+        def _estourou() -> RemoteError:
+            proc.kill()
+            proc.wait()
+            return RemoteError(f"`{command}` timed out on the VM after {int(timeout)}s")
+
+        deadline = time.monotonic() + timeout
+        while True:
+            restante = deadline - time.monotonic()
+            if restante <= 0:
+                raise _estourou()
+            try:
+                linha = filas.get(timeout=restante)
+            except queue.Empty:
+                raise _estourou() from None
+            if linha is None:
+                break
+            partes.append(linha)
+            on_line(linha.rstrip("\n"))
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise _estourou() from None
+        thread.join(timeout=1.0)
+
+        output = "".join(partes)
         result = RemoteResult(returncode=proc.returncode, output=output)
         if check and not result.ok:
             raise RemoteError(

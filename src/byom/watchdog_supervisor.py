@@ -253,9 +253,11 @@ class WatchdogSupervisor:
                 )
         except (config.StateFileError, OSError) as exc:
             # `StateFileError` pode ser "state de outra sessão" (minha sessão
-            # morreu) ou arquivo ausente: nos dois casos não há o que salvar.
+            # morreu) ou arquivo ausente. Limpar o PID (`pid is None`) nunca
+            # pede parada; gravar o PID só continua quando o state ainda é
+            # desta sessão.
             log.warning("Could not save watchdog PID: %s", exc)
-            return pid is None or not self._owns_state()
+            return pid is None or self._owns_state()
         if current.session != self.state.session:
             log.warning("State session changed while saving watchdog PID")
             return False

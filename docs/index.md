@@ -2,7 +2,7 @@
 
 Open Knowledge Format (OKF v0.2) knowledge base for `byom-collab`.
 
-- [VRAM Budget and GPU Eligibility](./catalog.md) - Weights + vision projector + runtime + dtype-aware KV (heuristic or per-architecture) + DSpark drafter + mandatory headroom, and why equality never approves
+- [VRAM Budget and GPU Eligibility](./catalog.md) - Weights + vision projector + runtime + dtype-aware KV (heuristic, per-architecture, or Qwen4 QSA indexer) + DSpark drafter or embedded MTP + the Qwen4 engram read from SSD + mandatory headroom, and why equality never approves
 - [Speculative Decoding in the Worker](./speculative-decoding.md) - `[worker.spec]` versus the legacy `dspark` shorthand, the types whose draft head is embedded in the main file, and how the drafter reaches the VRAM budget
 - [Model Provider and Weight Package](./provider.md) - The two names shown per model: who develops it (catalog data with a dated source) and which repository publishes the weights byom downloads
 - [Worker Runtime, Binaries and CUDA Libraries](./worker-runtime.md) - Bootstrap steps, pinned binaries, the CUDA 12.8 decision with its SASS/PTX coverage, library resolution, and the gateway that owns readiness on the session's `vllm_port`

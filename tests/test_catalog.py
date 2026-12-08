@@ -268,7 +268,11 @@ def test_padroes_de_imagem_e_equivalencia_documentada():
     assert turbo.generation_defaults["steps"] == 8
     assert "qwen_image_2.1.md" in turbo.generation_source
     assert "sample_params.custom_sigmas" in turbo.generation_source
-    com_padroes = {"qwen-image-2.1", "qwen-image-2.1-turbo-uncensored"}
+    com_padroes = {
+        "qwen-image-2.1",
+        "qwen-image-2.1-turbo-uncensored",
+        "qwen-image-2.1-omni-uncensored",
+    }
     for model in catalog.MODELS:
         if model.id not in com_padroes:
             assert not model.generation_defaults
@@ -325,12 +329,50 @@ def test_modelo_turbo_uncensored_tem_dois_pipelines_completos():
     assert "7.591.577.312" in notas_q8 and "8.709.520.096" in notas_q8
 
 
+def test_modelo_omni_uncensored_tem_dois_pipelines_completos():
+    model = catalog.model_by_id("qwen-image-2.1-omni-uncensored")
+    assert model.name == "Qwen-Image-2.1 Omni Uncensored"
+    assert model.runtime == "image"
+    assert model.provider == "ChatR Labs"
+    assert model.source == (
+        "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized"
+    )
+    variants = {variant.id: variant for variant in model.variants}
+    assert set(variants) == {"q4km", "q8"}
+    assert variants["q4km"].memory_gib == 9.48
+    assert variants["q8"].memory_gib == 12.47
+    assert variants["q4km"].min_gpu == "T4"
+    assert variants["q8"].min_gpu == "L4"
+    assert variants["q4km"].vision_gib == catalog.IMAGE_VISION_GIB
+    assert variants["q8"].vision_gib == catalog.IMAGE_VISION_GIB
+    assert variants["q4km"].context == 0
+    assert variants["q8"].context == 0
+    assert catalog.profile_context("qwen-image-2.1-omni-uncensored-q4km").context_served == 1
+    assert catalog.profile_context("qwen-image-2.1-omni-uncensored-q8").context_served == 1
+
+    assert model.generation_defaults == {"steps": 35, "guidance": 5.0}
+    for url in (
+        "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
+        "sd_cpp_extra_args",
+        "sample_params.guidance.txt_cfg",
+    ):
+        assert url in model.generation_source
+
+    notas_q4 = " ".join(variants["q4km"].notes)
+    assert "4.474.346.272" in notas_q4 and "5.027.784.800" in notas_q4
+    notas_q8 = " ".join(variants["q8"].notes)
+    assert "7.687.183.136" in notas_q8 and "675.509.688" in notas_q8
+    notas_modelo = " ".join(model.notes)
+    assert "Qwen RESEARCH" in notas_modelo and "não comercial" in notas_modelo
+
+
 def test_contexto_documentado_servido_e_motivo():
     doc = {
         ("inkling-2-mini", "q4"): 1_000_000,
         ("qwen3.8-27b-awq", "q4-awq"): 262_144,
         ("gemma-4", "31b-q4"): 262_144,
         ("muse-glimmer-30b", "q4"): 131_072,
+        ("qwen4-35b-a3b", "q4"): 1_048_576,
     }
     for (model_id, variant_id), value in doc.items():
         variant = catalog.variant_by_id(model_id, variant_id)
@@ -354,8 +396,46 @@ def test_contexto_documentado_servido_e_motivo():
     assert served["inkling-2-mini-strata-sq10"] == 32_768
     assert served["inkling-2-mini-strata-sq15"] == 32_768
     assert served["inkling-2-mini-strata-sq20"] == 32_768
+    assert served["qwen4-35b-a3b-iq4xs"] == 32_768
+    assert served["qwen4-35b-a3b-q3"] == 65_536
+    assert served["qwen4-35b-a3b-q4"] == 262_144
+    assert served["qwen4-35b-a3b-q6"] == 1_048_576
+    assert served["qwen4-35b-a3b-ad-iq3s"] == 65_536
+    assert served["qwen4-35b-a3b-ad-iq4xs"] == 524_288
+    assert served["qwen4-35b-a3b-ad-q4km"] == 262_144
+    assert served["qwen4-35b-a3b-ad-q6k"] == 1_048_576
+    assert served["qwen-image-2.1-omni-uncensored-q4km"] == 1
+    assert served["qwen-image-2.1-omni-uncensored-q8"] == 1
     assert all(item.reason for item in catalog.PROFILE_CONTEXTS)
-    assert len(served) == 29
+    assert len(served) == 39
+
+
+def test_qwen4_kv_e_orcamento():
+    shape = catalog.qwen4_kv_profile()
+    # 10 camadas completas × 2 × 2 × 256 × 2 B = 20 KiB/token; o índice QSA
+    # soma 10 × 2 × 128 × 2 B = 5 KiB/token. As 30 lineares não pagam KV.
+    assert shape.bytes_per_token(2) == 2 * 1024
+    assert shape.indexer_bytes_per_token(2) == 512
+    assert shape.cache_gib(32_768) == 0.79
+    assert shape.cache_gib(65_536) == 1.57
+    assert shape.cache_gib(262_144) == 6.25
+    assert shape.cache_gib(524_288) == 12.5
+    assert shape.cache_gib(1_048_576) == 25.0
+
+    model = catalog.model_by_id("qwen4-35b-a3b")
+    assert model.reasoning_effort == "high"
+    assert model.sampling == {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
+    assert len(model.variants) == 8
+    assert all(v.vision_gib == 0.84 for v in model.variants)
+    assert catalog.variant_by_id("qwen4-35b-a3b", "q6").context == 1_048_576
+
+    assert catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 32_768).fits
+    assert not catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 65_536).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "q4", "A100-40", 262_144).fits
+    assert not catalog.check_fit("qwen4-35b-a3b", "q4", "A100-40", 524_288).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "q6", "A100-80", 1_048_576).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "ad-iq4xs", "A100-40", 524_288).fits
+    assert not catalog.check_fit("qwen4-35b-a3b", "ad-iq4xs", "A100-40", 655_360).fits
 
 
 def test_compatibilidade_continua_usando_contexto_servido():
@@ -910,3 +990,25 @@ def test_strata_reprova_quando_falta_so_a_folga():
     assert 14.0 <= required < 15.0
     assert not resultado.fits
     assert resultado.required_gib + resultado.headroom_gib >= resultado.available_gib
+
+
+def test_min_gpu_for_respeita_o_kv_cache_dtype():
+    """A "GPU mínima" precisa usar o MESMO orçamento do `check_fit` do perfil.
+
+    Sem o dtype, `min_gpu_for` assume f16 e pode devolver uma GPU que o
+    `check_fit` do perfil (com o KV em 8 bits, metade do tamanho) reprova — ou,
+    no caso que este teste trava, o inverso: com `fp16` declarado o L4 em 64K
+    NÃO cabe (23,00 GiB em 24), mas a função respondia L4.
+    """
+    ctx = 65536
+    assert catalog.check_fit(
+        "qwen3.8-27b-awq", "q4-awq", "L4", ctx, kv_cache_dtype="fp8"
+    ).fits, "com fp8 o L4 serve 64K"
+    assert not catalog.check_fit(
+        "qwen3.8-27b-awq", "q4-awq", "L4", ctx, kv_cache_dtype="fp16"
+    ).fits, "com fp16 o L4 não serve 64K"
+
+    assert catalog.min_gpu_for("qwen3.8-27b-awq", "q4-awq", ctx) == "L4"
+    assert catalog.min_gpu_for(
+        "qwen3.8-27b-awq", "q4-awq", ctx, kv_cache_dtype="fp16"
+    ) == "A100-40", "a GPU mínima exibida precisa caber no orçamento declarado"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
@@ -15,7 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,11 +29,9 @@ from . import (
     catalog,
     colab,
     config,
-    dsh,
     harness_state,
     llm_chat,
     mensagens,
-    opencode,
     remote,
     webui,
 )
@@ -127,8 +126,75 @@ def _hardware_matches(requested: str, hardware: str) -> bool:
     return any(name in actual for name in expected)
 
 
+#: Hook opcional de tee do `_say`: a transação do `byom up` o aponta para o
+#: gravador de `logs/last-up.log` enquanto roda e restaura no `finally`. Fora
+#: do `up` é sempre None, então todo `_say` comporta-se como hoje.
+_SAY_TEE: Callable[[str], None] | None = None
+
+
 def _say(message: str) -> None:
     typer.echo(message)
+    if _SAY_TEE is not None:
+        _SAY_TEE(message)
+
+
+@contextlib.contextmanager
+def _tee_do_up() -> Iterator[Path | None]:
+    """Transcreve todo `_say` da transação para `logs/last-up.log`.
+
+    O tee vive só dentro do `up`: truncate por execução, arquivo `0600` (o
+    log pode carregar recado de sessão) e hook restaurado no `finally`. Se a
+    abertura falhar, o `up` segue sem tee — observabilidade não pode virar a
+    fonte de uma falha nova.
+    """
+    global _SAY_TEE
+    anterior = _SAY_TEE
+    path = config.config_dir() / "logs" / "last-up.log"
+    handle: io.TextIOBase | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.fdopen(
+            os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+            "w",
+            encoding="utf-8",
+        )
+    except OSError:
+        handle = None
+
+    def _escreve(linha: str) -> None:
+        if handle is None:
+            return
+        try:
+            handle.write(f"{linha}\n")
+            handle.flush()
+        except OSError:
+            pass
+
+    _SAY_TEE = _escreve if handle is not None else None
+    try:
+        yield path if handle is not None else None
+    finally:
+        _SAY_TEE = anterior
+        if handle is not None:
+            with contextlib.suppress(OSError):
+                handle.close()
+
+
+def _mmss(segundos: float) -> str:
+    """Tempo decorrido em `mm:ss` para o heartbeat do readiness."""
+    total = int(max(0.0, segundos))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _tail_do_arquivo(path: Path | None, linhas: int) -> list[str]:
+    """Últimas linhas do arquivo do tee; vazio quando não há tee ou leitura."""
+    if path is None:
+        return []
+    try:
+        conteudo = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return conteudo.splitlines()[-linhas:]
 
 
 def _die(message: str, code: int = 1) -> NoReturn:
@@ -242,7 +308,7 @@ def profiles() -> None:
     """List available model profiles with inherited reasoning and both contexts."""
     pacotes = _package_owners()
     for profile in config.available_profiles():
-        context = profile.settings["max_model_len"]
+        context = profile.setting("max_model_len")
         reasoning = profile.settings.get("reasoning_effort") or (
             catalog.model_by_id(profile.catalog_model).reasoning_effort
             if profile.catalog_model
@@ -274,7 +340,7 @@ def gpus() -> None:
             profile.id,
             profile.catalog_model,
             profile.catalog_variant,
-            profile.settings["max_model_len"],
+            profile.setting("max_model_len"),
         )
         for profile in config.available_profiles()
         if profile.catalog_model
@@ -477,6 +543,8 @@ def _wait_ready(
     *,
     expected_session: str | None = None,
     state: config.State | None = None,
+    on_heartbeat: Callable[[float, int, str], None] | None = None,
+    on_slow: Callable[[float, str], None] | None = None,
 ) -> dict:
     """Wait for the gateway to validate the nonce and load the model.
 
@@ -484,11 +552,20 @@ def _wait_ready(
     há mais o que esperar: o daemon registrado morreu, o status parou de
     responder ou o worker já se declarou indisponível por um motivo terminal
     (túnel com falha permanente, watchdog desistente).
+
+    `on_heartbeat(elapsed, tentativa, status)` e `on_slow(elapsed, status)` são
+    leitura pura: não alteram condição de saída, intervalo nem os aborts. O
+    heartbeat marca cada iteração com payload; o aviso lento dispara ao cruzar
+    `SLOW_FIRST_S` e repete a cada `SLOW_REPEAT_S`.
     """
+    inicio = time.monotonic()
     deadline = time.monotonic() + timeout_s
     last = ""
     silences = 0
+    iteracoes = 0
+    proxima_lentidao = SLOW_FIRST_S
     while time.monotonic() < deadline:
+        iteracoes += 1
         if (
             state is not None
             and state.daemon_pid
@@ -521,13 +598,33 @@ def _wait_ready(
             ]
             motivo = " | ".join(motivos) or "sem motivo informado"
             if worker.get("state") == "unavailable" and (
-                tunnel.get("state") == "failed" or watchdog.get("state") == "gave_up"
+                worker.get("vllm_down")
+                or tunnel.get("state") == "failed"
+                or watchdog.get("state") == "gave_up"
             ):
                 raise TimeoutError(f"worker indisponível: {motivo}")
             current = f"{worker.get('state')}: {worker.get('error') or 'waiting'}"
+            if worker.get("warming_up"):
+                # O gateway está aquecendo os kernels de prompt multi-token
+                # (JIT PTX): `[5/5]` pode ficar vários minutos sem outra
+                # mudança visível; dizer o que está acontecendo evita o Ctrl+C
+                # que deixa o túnel e a VM órfãos.
+                current = (
+                    "compilando kernels CUDA do prompt "
+                    "(primeira carga na T4 pode levar minutos)"
+                )
+            elif worker.get("warmup_error"):
+                current = f"initializing: warmup do runtime falhou ({worker['warmup_error']})"
             if current != last:
                 _say(f"  Worker {current}")
                 last = current
+            decorrido = time.monotonic() - inicio
+            if on_heartbeat is not None:
+                tentativa = round(decorrido / READY_POLL_S) if READY_POLL_S > 0 else iteracoes
+                on_heartbeat(decorrido, max(1, tentativa), current)
+            if on_slow is not None and decorrido >= proxima_lentidao:
+                proxima_lentidao += SLOW_REPEAT_S
+                on_slow(decorrido, current)
         else:
             silences += 1
             if silences >= 3:
@@ -539,6 +636,10 @@ def _wait_ready(
             if last != "daemon":
                 _say("  Waiting for the local daemon to respond")
                 last = "daemon"
+            decorrido = time.monotonic() - inicio
+            if on_slow is not None and decorrido >= proxima_lentidao:
+                proxima_lentidao += SLOW_REPEAT_S
+                on_slow(decorrido, "sem resposta do daemon")
         time.sleep(READY_POLL_S)
     raise TimeoutError(
         f"Worker did not become ready within {int(timeout_s)}s "
@@ -587,20 +688,44 @@ def _port_free(port: int) -> bool:
     return True
 
 
+#: Tolerância para a porta liberar depois de varrer mestres órfãos (0,2 s por
+#: tentativa; em testes o `time.sleep` é substituído, o laço fica determinístico).
+PORT_REAP_GRACE_POLLS = 15
+PORT_REAP_POLL_S = 0.2
+
+
 def _check_proxy_port(cfg: config.Config) -> None:
-    """Recusa alocar GPU quando a porta local do proxy já está ocupada.
+    """Recusa alocar GPU quando a porta local do proxy ou do túnel já está ocupada.
 
     Sem esta checagem o daemon morria no `uvicorn` (porta em uso) e o `up`
     esperava o modelo por até `bootstrap_timeout_min` com o daemon morto.
+    Antes de morrer, varre mestres de túnel órfãos do byom: um `up` interrompido
+    com Ctrl+C deixava o master `ssh -M -fN` detached vivo, sem transporte e
+    surdo ao `ssh -O exit`, em LISTEN na porta do túnel por 80-120 s — o próximo
+    `up` recusava aqui sem `state.json` para limpar. A porta do proxy não é
+    forward ssh: quem a segura é o uvicorn do daemon, coberto por
+    `_terminate_local`.
     """
-    if not _port_free(cfg.proxy_port):
-        _die(
-            f"a porta {cfg.proxy_port} do proxy já está em uso por outro processo. "
-            "Encerre o processo que a ocupa (ou rode `byom down`) antes de alocar a GPU."
+    for label, port in (("proxy", cfg.proxy_port), ("túnel", cfg.tunnel_port)):
+        if _port_free(port):
+            continue
+        reaped = remote.reap_tunnel_masters(
+            [(cfg.tunnel_port, cfg.gateway_port)], config.config_dir()
         )
-    if not _port_free(cfg.tunnel_port):
+        for _ in range(PORT_REAP_GRACE_POLLS):
+            if not reaped or _port_free(port):
+                break
+            time.sleep(PORT_REAP_POLL_S)
+        if _port_free(port):
+            continue
+        detalhe = ""
+        if reaped:
+            detalhe = (
+                f"\n{reaped} mestre(s) de túnel órfão(s) do byom foram encerrados, "
+                f"mas a porta {port} continua em uso."
+            )
         _die(
-            f"a porta {cfg.tunnel_port} do túnel já está em uso por outro processo. "
+            f"a porta {port} do {label} já está em uso por outro processo.{detalhe} "
             "Encerre o processo que a ocupa (ou rode `byom down`) antes de alocar a GPU."
         )
 
@@ -608,7 +733,7 @@ def _check_proxy_port(cfg: config.Config) -> None:
 def _prepare_session(
     cfg: config.Config, existing: config.State | None, force: bool
 ) -> None:
-    """Resolve prior state before any external configuration is touched."""
+    """Resolve prior state before the GPU is allocated. `up` never touches agent configs."""
     if existing is not None and not force:
         _die(
             f"Session '{existing.session}' is already registered. Use `byom status` or `byom down`."
@@ -619,43 +744,6 @@ def _prepare_session(
     # Checked on both paths: a corrupted state file may leave a VM allocated
     # with no local record, and that VM keeps consuming compute units.
     _check_orphans()
-
-
-
-def _sync_external_configs(
-    cfg: config.Config, opencode_config: Path | None, dsh_config: Path | None
-) -> None:
-    """Merge agent configs before allocating the GPU.
-
-    Antes de sobrescrever, guarda em `harness_state.json` o modelo padrão que
-    cada harness tinha: é o que o `down` devolve depois. Runtimes de mídia
-    (imagem/TTS) não têm alias de chat e não devem tocar no harness.
-    """
-    if cfg.runtime in catalog.NON_CHAT_RUNTIMES:
-        _say(
-            f"OpenCode/dsh: runtime {cfg.runtime} não é de chat; "
-            "configuração de harness ignorada"
-        )
-        return
-    anteriores = harness_state.capture(opencode_config, dsh_config)
-    if anteriores:
-        harness_state.save(anteriores)
-    try:
-        opencode_result = opencode.sync_config(cfg, opencode_config)
-    except opencode.OpenCodeConfigError as exc:
-        _die(f"Could not configure OpenCode before allocating the GPU: {exc}")
-    _say(f"OpenCode config: {opencode_result.path}; default model: {opencode_result.model}")
-    if opencode_result.changed:
-        _say("Restart OpenCode to load the updated configuration")
-
-    if dsh_config is not None or dsh.is_installed():
-        try:
-            dsh_result = dsh.sync_config(cfg, dsh_config)
-        except dsh.DshConfigError as exc:
-            _die(f"Could not configure dsh before allocating the GPU: {exc}")
-        _say(f"dsh config: {dsh_result.path}; default model: {dsh_result.model}")
-        if dsh_result.changed:
-            _say("Restart dsh to load the updated configuration")
 
 
 def _create_colab_session(cfg: config.Config, name: str) -> None:
@@ -697,44 +785,98 @@ def _enrich_endpoint(state: config.State) -> None:
         return
 
 
-def _stop_allocation(name: str) -> bool:
+def _stop_allocation(name: str, endpoint: str = "") -> bool:
     """Stop an allocated session by name and try to confirm the deallocation.
 
     `colab stop -s <name>` treats an unknown session as a no-op, so calling it
-    is idempotent and does not depend on `state.json`. When the CLI cannot
-    confirm, the local record is kept so `byom down` can try again.
+    is idempotent and does not depend on `state.json`. Even if `colab stop`
+    fails (e.g., HTTP 404 after server-side unassign or request timeout), we
+    still confirm via `colab.is_allocated(name, endpoint)` so `state.json` is
+    never left pointing to an already-terminated session.
     """
     _say(f"Stopping session '{name}'")
+    if not endpoint:
+        try:
+            loaded = config.load_state()
+        except config.StateFileError:
+            loaded = None
+        if loaded is not None and loaded.session == name:
+            endpoint = loaded.endpoint
+
+    interrupted: KeyboardInterrupt | None = None
     try:
         colab.stop(name)
+    except KeyboardInterrupt as exc:
+        interrupted = exc
+        _say(f"Interrupted while stopping '{name}'; confirming session state...")
     except colab.ColabCliError as exc:
         _say(f"Warning: `colab stop -s {name}` failed ({exc})")
-        _say("  The VM may still be allocated; run `byom down` after fixing the CLI")
-        return False
+
+    confirmed = False
     try:
-        confirmed = not colab.is_allocated(name)
+        confirmed = not colab.is_allocated(name, endpoint)
+    except KeyboardInterrupt as exc:
+        interrupted = exc
+        confirmed = False
     except colab.ColabCliError as exc:
         _say(f"Warning: could not confirm shutdown ({exc})")
         confirmed = False
+
     if not confirmed:
         _say("Unknown: could not confirm deallocation")
         _say("  The VM may still be consuming compute units; run `byom down`")
+        if interrupted is not None:
+            raise interrupted
         return False
     try:
         config.clear_state(expected_session=name)
     except config.StateFileError as exc:
         # Alguém registrou outra sessão no meio do caminho: o state alheio fica.
         _say(f"Warning: {exc}")
+        if interrupted is not None:
+            raise interrupted from exc
         return False
     # O pin da chave de host vale por sessão: a próxima sessão é outra VM.
     remote.forget_session_host_key(name)
     _restore_harness(_say)
     _say("Session stopped (confirmed by Colab)")
+    if interrupted is not None:
+        raise interrupted
     return True
 
 
-def _bootstrap_worker(cfg: config.Config, state: config.State, client: remote.Remote) -> None:
-    """Verify hardware, upload the worker bundle and start it on the VM."""
+def _is_transient_ssh_drop(exc: remote.RemoteError, client: remote.Remote) -> bool:
+    """True when bootstrap failed due to a dropped SSH master/WebSocket tunnel."""
+    alive_fn = getattr(client, "alive", None)
+    if callable(alive_fn) and not alive_fn():
+        return True
+    msg = str(exc)
+    return any(
+        marker in msg
+        for marker in (
+            "Broken pipe",
+            "Connection closed",
+            "Connection reset",
+            "exit code 255",
+            "is not active",
+        )
+    )
+
+
+def _bootstrap_worker(
+    cfg: config.Config,
+    state: config.State,
+    client: remote.Remote,
+    on_line: Callable[[str], None] | None = None,
+) -> None:
+    """Verify hardware, upload the worker bundle and start it on the VM.
+
+    Em `--verbose` o `bootstrap.sh` roda com eco linha a linha (`on_line`);
+    sem ele o comando segue exatamente o caminho de captura de sempre. A
+    falha imprime as últimas `BOOTSTRAP_TAIL_LINES` linhas do output em ambos
+    os modos — o tail vem do próprio `RemoteResult`, não do streaming. O
+    upload (`input_bytes`) nunca ecoa e segue o caminho de captura.
+    """
     hardware = client.gpu_name()
     if not _hardware_matches(cfg.gpu, hardware):
         raise RuntimeError(
@@ -748,15 +890,47 @@ def _bootstrap_worker(cfg: config.Config, state: config.State, client: remote.Re
         _say("Uploading worker")
         client.upload(tarball, REMOTE_TARBALL)
 
-    _say(f"Running bootstrap (installing dependencies and starting {cfg.runtime})")
-    result = client.run(
-        f"mkdir -p /content/byom && tar xzf {REMOTE_TARBALL} -C /content/byom "
-        "&& bash /content/byom/bootstrap.sh",
-        timeout=3600,
-    )
-    lines = [line for line in result.output.splitlines() if line.strip()]
-    if lines:
-        _say(f"  {lines[-1]}")
+        _say(f"Running bootstrap (installing dependencies and starting {cfg.runtime})")
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            saida_tentativa = ""
+            try:
+                result = client.run(
+                    f"mkdir -p /content/byom && tar xzf {REMOTE_TARBALL} -C /content/byom "
+                    "&& bash /content/byom/bootstrap.sh",
+                    timeout=3600,
+                    check=False,
+                    on_line=on_line,
+                )
+                saida_tentativa = result.output
+                if not result.ok:
+                    # Réplica byte a byte da exceção que `check=True` levanta:
+                    # o tail de falha abaixo e o `Failed:` da transação veem o
+                    # mesmo texto de hoje.
+                    raise remote.RemoteError(
+                        f"Remote command failed (exit code {result.returncode}): "
+                        f"{colab.tail(result.output)}"
+                    )
+                break
+            except remote.RemoteError as exc:
+                if not _is_transient_ssh_drop(exc, client) or attempt >= max_attempts:
+                    origem = saida_tentativa or str(exc)
+                    for linha in [ln for ln in origem.splitlines() if ln.strip()][
+                        -BOOTSTRAP_TAIL_LINES:
+                    ]:
+                        _say(f"  {linha}")
+                    raise
+                _say(
+                    f"Warning: SSH connection dropped during bootstrap "
+                    f"(attempt {attempt}/{max_attempts}); reconnecting and resuming..."
+                )
+                client.stop()
+                client.start()
+                if not client.run(f"test -f {REMOTE_TARBALL}", check=False).ok:
+                    client.upload(tarball, REMOTE_TARBALL)
+        lines = [line for line in result.output.splitlines() if line.strip()]
+        if lines:
+            _say(f"  {lines[-1]}")
 
 
 def _register_daemon(cfg: config.Config, state: config.State) -> None:
@@ -831,132 +1005,167 @@ def _up_failure_action(exc: Exception) -> str:
     )
 
 
-def _run_up(
-    cfg: config.Config,
-    force: bool,
-    opencode_config: Path | None,
-    dsh_config: Path | None,
-) -> None:
+def _run_up(cfg: config.Config, force: bool, verbose: bool = False) -> None:
     """Run the `up` transaction under the exclusive allocation lock."""
     try:
         with config.up_lock():
-            _run_up_transaction(cfg, force, opencode_config, dsh_config)
+            _run_up_transaction(cfg, force, verbose)
     except config.ConfigError as exc:
         # O lock é adquirido antes de qualquer efeito colateral: a recusa não
         # aloca GPU e não toca no state.json da outra execução.
         _die(str(exc))
 
 
-def _run_up_transaction(
-    cfg: config.Config,
-    force: bool,
-    opencode_config: Path | None,
-    dsh_config: Path | None,
-) -> None:
-    synced = False
-    _say("[1/5] Checking local configuration and GPU/model compatibility")
-    try:
-        existing = config.load_state()
-    except config.StateFileError as exc:
-        _die(f"Cannot start: {exc}")
+def _run_up_transaction(cfg: config.Config, force: bool, verbose: bool = False) -> None:
+    # O tee transcriptiona o `_say` para `logs/last-up.log` só dentro desta
+    # transação; o hook é restaurado no `finally` do context manager. Nada do
+    # protocolo de conexão muda: o `with` é apenas exibição local.
+    with _tee_do_up() as tee_path:
+        inicio = time.monotonic()
+        etapa = "1/5"
+        _say("[1/5] Checking local configuration and GPU/model compatibility")
+        try:
+            existing = config.load_state()
+        except config.StateFileError as exc:
+            _die(f"Cannot start: {exc}")
 
-    try:
-        fit = config.check_compatibility(cfg)
-    except ValueError as exc:
-        _die(f"Cannot start: {exc}")
-    if not fit.fits:
-        alternatives = ", ".join(fit.alternatives) or "none in this catalog"
-        _die(
-            f"GPU/model incompatibility: {fit.reason} "
-            f"Alternatives that fit {fit.gpu_id}: {alternatives}. "
-            "Change the profile or the GPU in config.toml; byom will not allocate a different GPU."
-        )
+        try:
+            fit = config.check_compatibility(cfg)
+        except ValueError as exc:
+            _die(f"Cannot start: {exc}")
+        if not fit.fits:
+            alternatives = ", ".join(fit.alternatives) or "none in this catalog"
+            _die(
+                f"GPU/model incompatibility: {fit.reason} "
+                f"Alternatives that fit {fit.gpu_id}: {alternatives}. "
+                "Change the profile or the GPU in config.toml; "
+                "byom will not allocate a different GPU."
+            )
 
-    key_problem = remote.validate_ssh_key(cfg.ssh_key_path)
-    if key_problem:
-        _die(
-            f"Cannot start: {key_problem}. "
-            "Move or delete it and run `byom init` to create a new one."
-        )
+        key_problem = remote.validate_ssh_key(cfg.ssh_key_path)
+        if key_problem:
+            _die(
+                f"Cannot start: {key_problem}. "
+                "Move or delete it and run `byom init` to create a new one."
+            )
 
-    _say("[2/5] Preparing the session and harness configuration")
-    _prepare_session(cfg, existing, force)
-    synced = True
-    _sync_external_configs(cfg, opencode_config, dsh_config)
+        etapa = "2/5"
+        _say("[2/5] Preparing the session")
+        _prepare_session(cfg, existing, force)
 
-    _say("[3/5] Allocating a Colab runtime")
-    name = _new_session_name()
-    # The master connection is stopped at the end; the daemon keeps its own
-    # connection alive to avoid competing for Colab's single `colab ssh` slot.
-    client = remote.Remote(session=name, cfg=cfg)
-    allocated = False
-    state: config.State | None = None
-    try:
-        _create_colab_session(cfg, name)
-        allocated = True
-        state = _record_allocation(name)
+        etapa = "3/5"
+        _say("[3/5] Allocating a Colab runtime")
+        name = _new_session_name()
+        # The master connection is stopped at the end; the daemon keeps its own
+        # connection alive to avoid competing for Colab's single `colab ssh` slot.
+        client = remote.Remote(session=name, cfg=cfg)
+        allocated = False
+        state: config.State | None = None
+        try:
+            _create_colab_session(cfg, name)
+            allocated = True
+            state = _record_allocation(name)
 
-        _say("[4/5] Uploading the worker and starting the model")
-        client.start()
-        _bootstrap_worker(cfg, state, client)
+            etapa = "4/5"
+            _say("[4/5] Uploading the worker and starting the model")
+            client.start()
 
-        client.stop()
-        _register_daemon(cfg, state)
+            def _eco_bootstrap(linha: str) -> None:
+                _say(f"  {linha}")
 
-        _say("[5/5] Waiting for the model to become ready")
-        _wait_ready(
-            cfg,
-            cfg.bootstrap_timeout_min * 60,
-            expected_session=state.session,
-            state=state,
-        )
-    except (KeyboardInterrupt, SystemExit) as exc:
-        # Ctrl+C (or a nested command aborting) after the VM exists still has
-        # to release it; the interruption is propagated after the cleanup.
-        if isinstance(exc, KeyboardInterrupt):
-            _say("Interrupted (Ctrl+C): stopping session and cleaning up local processes...")
-        if allocated:
-            stopped = _stop_allocation(name)
-            # O daemon local pode ter subido antes da falha: sem isto ele fica
-            # segurando a porta do proxy e o próximo `up` espera em vão.
-            if state is not None:
-                _terminate_local(state)
+            _bootstrap_worker(
+                cfg, state, client, on_line=_eco_bootstrap if verbose else None
+            )
+
+            client.stop()
+            _register_daemon(cfg, state)
+
+            etapa = "5/5"
+            _say("[5/5] Waiting for the model to become ready")
+
+            def _on_heartbeat(elapsed_s: float, tentativa: int, status: str) -> None:
+                # Em `--verbose` o heartbeat ecoa; no modo padrão ele só é
+                # transcrito para o tee (stdout byte a byte como hoje).
+                linha = (
+                    f"  [{_mmss(elapsed_s)}] aguardando API (tentativa {tentativa}); "
+                    f"último status: {status}"
+                )
+                if verbose:
+                    _say(linha)
+                elif _SAY_TEE is not None:
+                    _SAY_TEE(linha)
+
+            def _on_slow(elapsed_s: float, status: str) -> None:
+                _say(
+                    f"  Aguardando há {int(elapsed_s // 60)} min — a etapa está demorando "
+                    f"mais que o esperado; último status: {status} "
+                    f"(não interrompendo; limite: {cfg.bootstrap_timeout_min} min)"
+                )
+
+            _wait_ready(
+                cfg,
+                cfg.bootstrap_timeout_min * 60,
+                expected_session=state.session,
+                state=state,
+                on_heartbeat=_on_heartbeat,
+                on_slow=_on_slow,
+            )
+        except (KeyboardInterrupt, SystemExit) as exc:
+            # Ctrl+C (or a nested command aborting) after the VM exists still has
+            # to release it; the interruption is propagated after the cleanup.
+            if isinstance(exc, KeyboardInterrupt):
+                _say("Interrupted (Ctrl+C): stopping session and cleaning up local processes...")
+                # Só texto, depois da linha existente e antes de qualquer cleanup:
+                # onde o `up` estava, há quanto tempo, e o fim do tee.
+                _say(
+                    f"  Etapa atual: {etapa}; tempo decorrido: {int(time.monotonic() - inicio)}s"
+                )
+                for linha in _tail_do_arquivo(tee_path, UP_INTERRUPT_TAIL_LINES):
+                    _say(f"  | {linha}")
+            if allocated:
+                # O túnel precisa morrer com a VM ainda viva: o `ssh -O exit` só
+                # termina enquanto existe transporte. Matar a VM antes deixa o
+                # master detached órfão, mudo ao `-O exit`, segurando a porta do
+                # túnel por ~80-120 s e fazendo o próximo `up` recusar em
+                # `_check_proxy_port` sem `state.json` para limpar.
+                # O daemon local pode ter subido antes da falha: sem isto ele fica
+                # segurando a porta do proxy e o próximo `up` espera em vão.
+                if state is not None:
+                    _terminate_local(state)
+                _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            else:
+                config.clear_state()
+            raise
+        except UP_FAILURE_TYPES as exc:
+            _say(f"Failed: {exc}")
+            _say(f"  What to do: {_up_failure_action(exc)}")
+            if allocated:
+                # Mesma ordem do bloco acima: o túnel morre com a VM viva para o
+                # `ssh -O exit` funcionar; matar a VM antes deixa o master órfão
+                # na porta do túnel.
+                # The session name is the only reliable handle here: `state.json`
+                # may be unreadable by the time the failure unwinds.
+                if state is not None:
+                    _terminate_local(state)
+                _stop_allocation(name, endpoint=state.endpoint if state is not None else "")
+            else:
+                config.clear_state()
+            raise typer.Exit(1) from exc
+        finally:
+            client.stop()
+
+        _say("")
+        _say("Worker ready")
+        _say(f"  Endpoint: http://127.0.0.1:{cfg.proxy_port}/v1")
+        _say(f"  Model:    {cfg.served_model_name}")
+        _say(f"  Runtime:  {cfg.runtime}")
+        if cfg.runtime == "image":
+            _say(f"  Image API: http://127.0.0.1:{cfg.proxy_port}/v1/images/generations")
+        elif cfg.runtime == "tts":
+            _say(f"  Speech API: http://127.0.0.1:{cfg.proxy_port}/v1/audio/speech")
         else:
-            config.clear_state()
-            stopped = False
-        if synced and not stopped:
-            _restore_harness(_say)
-        raise
-    except UP_FAILURE_TYPES as exc:
-        _say(f"Failed: {exc}")
-        _say(f"  What to do: {_up_failure_action(exc)}")
-        if allocated:
-            # The session name is the only reliable handle here: `state.json`
-            # may be unreadable by the time the failure unwinds.
-            stopped = _stop_allocation(name)
-            if state is not None:
-                _terminate_local(state)
-        else:
-            config.clear_state()
-            stopped = False
-        if synced and not stopped:
-            _restore_harness(_say)
-        raise typer.Exit(1) from exc
-    finally:
-        client.stop()
-
-    _say("")
-    _say("Worker ready")
-    _say(f"  Endpoint: http://127.0.0.1:{cfg.proxy_port}/v1")
-    _say(f"  Model:    {cfg.served_model_name}")
-    _say(f"  Runtime:  {cfg.runtime}")
-    if cfg.runtime == "image":
-        _say(f"  Image API: http://127.0.0.1:{cfg.proxy_port}/v1/images/generations")
-    elif cfg.runtime == "tts":
-        _say(f"  Speech API: http://127.0.0.1:{cfg.proxy_port}/v1/audio/speech")
-    else:
-        _say(f"  WebUI:    http://127.0.0.1:{webui.DEFAULT_PORT} (`byom web`)")
-    _say(f"  Session:  {name}")
+            _say(f"  WebUI:    http://127.0.0.1:{webui.DEFAULT_PORT} (`byom web`)")
+        _say(f"  Session:  {name}")
 
 
 @app.command(
@@ -977,28 +1186,18 @@ def up(
             ),
         ),
     ] = False,
-    opencode_config: Annotated[
-        Path | None,
+    verbose: Annotated[
+        bool,
         typer.Option(
-            "--opencode-config",
-            help=(
-                "Arquivo global do OpenCode (padrão: XDG_CONFIG_HOME/opencode). "
-                "Ex.: `--opencode-config ~/.config/opencode/opencode.json`."
-            ),
+            "--verbose",
+            "-v",
+            help="Eco em tempo real da saída remota do bootstrap e heartbeat do readiness.",
         ),
-    ] = None,
-    dsh_config: Annotated[
-        Path | None,
-        typer.Option(
-            "--dsh-config",
-            help="Patch do perfil dsh (padrão: ~/.dsh/profiles/desktop/cordis.patch.yml, "
-            "só é tocado se existir). Ex.: `--dsh-config ./meu.patch.yml`.",
-        ),
-    ] = None,
+    ] = False,
 ) -> None:
     """Create the session, start the worker, and publish the local endpoint."""
     cfg = _load_config_or_die()
-    _run_up(cfg, force, opencode_config, dsh_config)
+    _run_up(cfg, force, verbose)
 
 
 # ---------------------------------------------------------------------------
@@ -1117,6 +1316,16 @@ def status() -> None:
 #: status silencioso, worker indisponível) acontecem em segundos, não no teto de
 #: `bootstrap_timeout_min`; os testes encurtam este valor.
 READY_POLL_S = 3.0
+
+#: Aviso de etapa lenta (texto aditivo): dispara ao cruzar 180 s e repete a cada
+#: 300 s. Nenhuma condição de saída do laço muda com ele.
+SLOW_FIRST_S = 180.0
+SLOW_REPEAT_S = 300.0
+
+#: Linhas do fim da saída que o bootstrap imprime ao falhar, e linhas do tee
+#: que o `Ctrl+C` do `up` reproduz. Só texto: fluxo de exceção e cleanup intactos.
+BOOTSTRAP_TAIL_LINES = 18
+UP_INTERRUPT_TAIL_LINES = 12
 
 #: Confirmação de que o filho do daemon sobreviveu ao `Popen`: 20 x 0,05 s = 1 s.
 DAEMON_CONFIRM_TICKS = 20
@@ -1282,7 +1491,8 @@ def _restore_harness(say: Callable[[str], None]) -> None:
     if not restaurados and not falha:
         say(
             "Warning: nothing recorded to restore; the harness default may still point "
-            "to this byom endpoint (run `byom up` then `byom down`, or fix it by hand)"
+            "to this byom endpoint (apply the harness from the TUI Harness screen, which "
+            "records the previous defaults, or fix it by hand)"
         )
 
 

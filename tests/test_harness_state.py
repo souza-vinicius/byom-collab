@@ -1,4 +1,9 @@
-"""`up` guarda e `down` devolve o modelo padrão que OpenCode/dsh tinham."""
+"""A configuração de harness guarda e o `down` devolve o modelo padrão do OpenCode/dsh.
+
+O registro em `harness_state.json` é o contrato entre quem aplica a conexão
+(hoje só a tela "harness" da TUI) e o restore do `down`. O `up` não grava nem
+sincroniza nada: os casos abaixo exercitam as funções de módulo diretamente.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from byom import cli, colab, config, harness_state, opencode
+from byom import cli, colab, config, dsh, harness_state, opencode
 
 runner = CliRunner()
 
@@ -44,11 +49,20 @@ def _harnesses(tmp_path: Path) -> tuple[Path, Path]:
     return opencode_path, dsh_path
 
 
-def test_up_guarda_e_down_restaura_exatamente_o_valor_anterior(tmp_path):
+def _apply_harness(cfg: config.Config, opencode_path: Path, dsh_path: Path) -> None:
+    """Capture/save + sync diretos: a sequência que o registro do `down` exige."""
+    anteriores = harness_state.capture(opencode_path, dsh_path)
+    if anteriores:
+        harness_state.save(anteriores)
+    opencode.sync_config(cfg, opencode_path)
+    dsh.sync_config(cfg, dsh_path)
+
+
+def test_aplicar_harness_guarda_e_down_restaura_exatamente_o_valor_anterior(tmp_path):
     cfg = _cfg()
     opencode_path, dsh_path = _harnesses(tmp_path)
 
-    cli._sync_external_configs(cfg, opencode_path, dsh_path)
+    _apply_harness(cfg, opencode_path, dsh_path)
     depois_do_up = json.loads(opencode_path.read_text(encoding="utf-8"))
     assert depois_do_up["model"] == "byom/qwen3.8-27b-32k"
     assert 'provider: "byom"' in dsh_path.read_text(encoding="utf-8")
@@ -94,7 +108,7 @@ def test_down_da_cli_restaura_quando_a_sessao_e_encerrada(tmp_path, monkeypatch)
     config.save_state(
         config.State(session="byom-x", endpoint="m-s-x", nonce="n" * 32, created_at="t")
     )
-    cli._sync_external_configs(cfg, opencode_path, dsh_path)
+    _apply_harness(cfg, opencode_path, dsh_path)
     monkeypatch.setattr(colab, "stop", lambda name: None)
     monkeypatch.setattr(colab, "is_allocated", lambda name, endpoint="": False)
     monkeypatch.setattr(cli.remote, "Remote", lambda **kwargs: type(

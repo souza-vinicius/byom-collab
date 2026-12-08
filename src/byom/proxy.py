@@ -81,6 +81,8 @@ class WorkerStatus:
     watchdog_silence_s: float | None = None
     vllm_down: bool = False
     shutting_down: bool = False
+    warming_up: bool = False
+    warmup_error: str | None = None
     error: str | None = None
     checked_at: float | None = None
 
@@ -95,6 +97,8 @@ class WorkerStatus:
             "watchdog_silence_s": self.watchdog_silence_s,
             "vllm_down": self.vllm_down,
             "shutting_down": self.shutting_down,
+            "warming_up": self.warming_up,
+            "warmup_error": self.warmup_error,
             "error": self.error,
             "checked_ago_s": None
             if self.checked_at is None
@@ -137,6 +141,8 @@ class Runtime:
         if payload is None:
             self.worker.verified = False
             self.worker.model_ready = False
+            self.worker.warming_up = False
+            self.worker.warmup_error = None
             self.worker.error = (
                 self.tunnel.status.last_error or "Gateway is inaccessible through the tunnel"
             )
@@ -145,6 +151,8 @@ class Runtime:
             # Never forward to a destination of unknown identity.
             self.worker.verified = False
             self.worker.model_ready = False
+            self.worker.warming_up = False
+            self.worker.warmup_error = None
             self.worker.error = "Gateway nonce does not match the registered session"
             return
         self.worker.verified = True
@@ -159,6 +167,10 @@ class Runtime:
         except (TypeError, ValueError):
             self.worker.watchdog_silence_s = None
         self.worker.shutting_down = bool(payload.get("shutting_down"))
+        # Gateways antigos não enviam os campos: padrão false/None.
+        self.worker.warming_up = bool(payload.get("warming_up"))
+        warmup_error = payload.get("warmup_error")
+        self.worker.warmup_error = str(warmup_error) if warmup_error else None
         if self.worker.vllm_down:
             reason = payload.get("shutdown_reason") or "vLLM stopped"
             self.worker.error = f"vLLM unavailable: {reason}"

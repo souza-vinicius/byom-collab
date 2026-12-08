@@ -59,23 +59,6 @@ def test_binarios_fixados_com_checksum_e_sem_latest():
         assert len(worker["binary_sha256"]) == 64
 
 
-@pytest.mark.parametrize(
-    "profile_id", ["qwen-image-2.1-q4km", "qwen3-tts-0.6b-customvoice"]
-)
-def test_up_de_runtime_de_midia_nao_sincroniza_harness(profile_id, monkeypatch):
-    cfg = config.Config()
-    config.apply_profile(cfg, profile_id)
-    chamadas: list[str] = []
-    monkeypatch.setattr(
-        cli.opencode, "sync_config", lambda *a, **k: chamadas.append("opencode")
-    )
-    monkeypatch.setattr(cli.dsh, "sync_config", lambda *a, **k: chamadas.append("dsh"))
-
-    cli._sync_external_configs(cfg, None, None)
-
-    assert chamadas == []
-
-
 def test_perfis_de_imagem_pinam_o_build_unsloth_cuda13():
     url = (
         "https://github.com/unslothai/stable-diffusion.cpp/releases/download/"
@@ -729,6 +712,52 @@ def test_vision_gib_por_variante_usa_o_projetor_publicado(prepare_module):
         )
         == catalog.IMAGE_VISION_GIB
     )
+
+
+def test_prepare_download_reaproveita_arquivo_existente_e_revalida_sha(
+    prepare_module, tmp_path, monkeypatch
+):
+    import hashlib
+    import io
+
+    content = b"modelo-completo"
+    expected_sha = hashlib.sha256(content).hexdigest()
+    target = tmp_path / "weights.gguf"
+    target.write_bytes(content)
+
+    calls = 0
+
+    def fail_urlopen(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("should not download existing complete file")
+
+    monkeypatch.setattr(prepare_module.urllib.request, "urlopen", fail_urlopen)
+
+    assert prepare_module.download("https://example.invalid/w.gguf", target) == target
+    assert prepare_module.download("https://example.invalid/w.gguf", target, expected_sha) == target
+    assert calls == 0
+
+    # Digest divergente força novo download limpo.
+    target.write_bytes(b"corrompido")
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def ok_urlopen(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return FakeResp(content)
+
+    monkeypatch.setattr(prepare_module.urllib.request, "urlopen", ok_urlopen)
+
+    assert prepare_module.download("https://example.invalid/w.gguf", target, expected_sha) == target
+    assert calls == 1
+    assert target.read_bytes() == content
 
 
 

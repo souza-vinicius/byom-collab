@@ -244,6 +244,63 @@ async def test_verify_does_not_report_ready_with_vllm_down(monkeypatch):
     assert "vLLM unavailable" in (runtime.refuse_reason() or "")
 
 
+async def test_verify_carrega_warming_up_e_warmup_error_do_gateway(monkeypatch):
+    """Os campos novos chegam ao `/__byom/status`; gateway antigo → false/None."""
+    runtime = make_runtime(verified=False)
+
+    async def warming_health():
+        return {"nonce": NONCE, "model_ready": False, "warming_up": True, "warmup_error": None}
+
+    monkeypatch.setattr(runtime.tunnel, "probe_health", warming_health)
+    await runtime.verify()
+    assert runtime.worker.warming_up is True
+    assert runtime.worker.warmup_error is None
+    worker = runtime.status_payload()["worker"]
+    assert worker["warming_up"] is True and worker["warmup_error"] is None
+    assert worker["state"] == "initializing"  # warming_up continua "initializing"
+
+    async def erro_health():
+        return {
+            "nonce": NONCE,
+            "model_ready": False,
+            "warming_up": False,
+            "warmup_error": "TimeoutError",
+        }
+
+    monkeypatch.setattr(runtime.tunnel, "probe_health", erro_health)
+    await runtime.verify()
+    assert runtime.worker.warming_up is False
+    assert runtime.worker.warmup_error == "TimeoutError"
+
+    async def antigo_health():  # gateway sem os campos
+        return {"nonce": NONCE, "model_ready": True}
+
+    monkeypatch.setattr(runtime.tunnel, "probe_health", antigo_health)
+    await runtime.verify()
+    assert runtime.worker.warming_up is False
+    assert runtime.worker.warmup_error is None
+
+
+async def test_verify_esquece_warming_up_quando_gateway_some(monkeypatch):
+    """O `warming_up` do último payload válido não pode sobreviver a um probe morto."""
+    runtime = make_runtime(verified=False)
+
+    async def warming_health():
+        return {"nonce": NONCE, "model_ready": False, "warming_up": True}
+
+    monkeypatch.setattr(runtime.tunnel, "probe_health", warming_health)
+    await runtime.verify()
+    assert runtime.worker.warming_up is True
+
+    async def sem_health():
+        return None
+
+    monkeypatch.setattr(runtime.tunnel, "probe_health", sem_health)
+    await runtime.verify()
+    assert runtime.worker.warming_up is False
+    assert runtime.worker.warmup_error is None
+
+
 @pytest.mark.parametrize("nonce", ["", "outro-nonce"])
 async def test_verify_rejects_mismatched_nonce(monkeypatch, nonce):
     runtime = make_runtime()

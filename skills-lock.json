@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "hardmode": {
+      "commit": "3909c029b4b11eaa0f68da5ec4d24c9c666a3e67",
+      "computedHash": "6260670f3ff841214e4cc90aab86ed3614f98a8b22fbf6808577dc46ab3c6d21",
+      "skillPath": "hardmode/SKILL.md",
+      "source": "viniciuscsouza/pstack",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

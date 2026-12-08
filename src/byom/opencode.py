@@ -36,8 +36,9 @@ class SyncResult:
 #: comentários: recusar é a opção conservadora.
 JSONC_MESSAGE = (
     "o byom não reescreve {path}: arquivo JSONC (comentários/vírgulas finais) "
-    "perderia comentários. Use um caminho .json — por exemplo "
-    "`byom up --opencode-config <dir>/opencode.json` ou a variável OPENCODE_CONFIG"
+    "perderia comentários. Use um caminho .json — aponte a variável "
+    "OPENCODE_CONFIG para um .json, ou aplique manualmente o bloco JSON "
+    "exibido na tela Harness da TUI"
 )
 
 
@@ -92,7 +93,8 @@ def sync_config(cfg: config.Config, explicit_path: Path | None = None) -> SyncRe
     if os.environ.get("OPENCODE_CONFIG_CONTENT"):
         raise OpenCodeConfigError(
             "OPENCODE_CONFIG_CONTENT is set and may override the global config; "
-            "unset it or use a config without this override before running `byom up`"
+            "unset it or use a config without this override before applying the "
+            "harness from the TUI screen"
         )
 
     path = resolve_config_path(explicit_path)
@@ -215,13 +217,13 @@ def profile_aliases_from_config() -> dict[str, dict[str, Any]]:
         profiles = config.available_profiles()
         return {
             profile.id: {
-                "id": profile.settings["served_model_name"],
+                "id": profile.setting("served_model_name"),
                 "name": profile.name,
                 "limit": {
-                    "context": profile.settings["max_model_len"],
+                    "context": profile.setting("max_model_len"),
                     "output": profile.opencode_output_limit,
                 },
-                "tool_call": profile.settings["enable_auto_tool_choice"],
+                "tool_call": profile.setting("enable_auto_tool_choice"),
             }
             for profile in profiles
             if profile.runtime not in catalog.NON_CHAT_RUNTIMES

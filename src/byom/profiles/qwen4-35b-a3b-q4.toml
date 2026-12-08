@@ -1,0 +1,49 @@
+name = "Qwen4 35B-A3B (UD-Q4_K_XL, 256K)"
+description = "GGUF 4 bit de referência da Unsloth: 256K na A100-40 com o engram no SSD."
+opencode_output_limit = 8192
+runtime = "llama-cpp"
+catalog_model = "qwen4-35b-a3b"
+catalog_variant = "q4"
+
+[config]
+model = "qwen4-35b-a3b"
+served_model_name = "qwen4-35b-a3b"
+max_model_len = 262144
+gpu = "A100"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = true
+tool_call_parser = "qwen3_coder"
+reasoning_parser = "qwen3"
+
+# Build b13054 (2026-12-07): arch `qwen4exp` e `--load-mode`/`--lazy-mode`.
+# O shard 1 tem 24.719.106.144 B (23,02 GiB); o engram do shard 2 tem
+# 11.520.258.240 B e é lido do SSD, não fica residente na VRAM.
+[worker]
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_dir = "llama.cpp"
+model_repo = "unsloth/Qwen4-35B-A3B-GGUF"
+model_patterns = [
+  "UD-Q4_K_XL/*-00001-of-00002.gguf",
+  "UD-Q4_K_XL/*-00002-of-00002.gguf",
+]
+main_pattern = "UD-Q4_K_XL/*-00001-of-00002.gguf"
+mmproj_pattern = "mmproj-BF16.gguf"
+llama_jinja = true
+load_mode = "mmap"
+lazy_mode = "on"
+override_tensor = ["per_layer_token_embd=CPU"]
+
+[worker.sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+
+[worker.spec]
+type = "draft-mtp"
+n_max = 2

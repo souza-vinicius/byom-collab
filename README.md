@@ -93,6 +93,9 @@ uv run byom uninstall                              # remove apenas o diretório 
   selecionada (ele nunca aloca uma GPU diferente).
 * `byom up --force` encerra a sessão anterior antes de criar uma nova (o modelo
   é carregado do zero).
+* `byom up --verbose` (`-v`) ecoa em tempo real a saída remota do bootstrap e o
+  heartbeat de espera da API; em qualquer modo o `up` transcreve tudo o que
+  imprime para `~/.config/byom/logs/last-up.log`. Ex.: `byom up --verbose`.
 
 ### Chat no terminal (`byom setup`, `byom chat` e `byom uninstall`)
 
@@ -217,6 +220,8 @@ orçamento de `byom up` para filtrar a listagem; ele não altera a GPU declarada
 | Muse Glimmer 30B | Meta Superintelligence Lab | llama.cpp | 2 bit / 4 bit / 6 bit | 12 / 17 / 22 GiB | 131.072 (até 262.144) | 32.768 / 65.536 / 131.072 | L4 / A100 40 / A100 40 |
 | Qwen-Image-2.1 | Qwen (Alibaba Cloud) | image | INT8-ConvRot (12,07 GiB) / GGUF Q4_K (9,22 GiB) | 12,1 / 9,2 GiB | n/a | n/a | L4 / **T4** |
 | Qwen-Image-2.1 Turbo Uncensored | Qwen (Alibaba Cloud) | image | AD-Q4_K / Q8_0 (encoder abliterado + denoiser Turbo, AtomicChat) | 9,47 / 15,81 GiB | n/a | n/a | **T4** / L4 |
+| Qwen-Image-2.1 Omni Uncensored | ChatR Labs | image | GGUF Q4_K_M / Q8_0 (adaptador Omni + componentes Qwen-Image-2.1) | 9,48 / 12,47 GiB | n/a | n/a | **T4** / L4 |
+| Qwen4 35B-A3B | Qwen (Alibaba Cloud) | llama.cpp | UD-IQ4_XS / Q3_K_XL / Q4_K_XL / Q6_K_XL + AD-IQ3_S / AD-IQ4_XS / AD-Q4_K_M / AD-Q6_K | 18,0–30,1 GiB | 1.048.576 | 32.768 / 65.536 / 262.144 / 1.048.576 | **L4** / **L4** / **A100 40** / **A100 80** |
 | Inkling 2 Mini | Thinking Machines Lab | Strata (engine nativo) | packs SQ-10 / SQ-15 / SQv2-20 | 9,75 / 13,36 / 18,04 GiB | 1.000.000 | 32.768 | T4 / L4 / L4 |
 | Qwen3-TTS | Qwen (Alibaba Cloud) | tts | 0.6B CustomVoice (2,32 GiB) / 1.7B CustomVoice (4,21 GiB) | 2,3 / 4,2 GiB + pipeline | n/a | n/a (fala) | **T4** / **L4** |
 
@@ -418,30 +423,32 @@ Fontes consultadas em 2026-11-28 para o **Turbo Uncensored**: os cards
 
 | Agente | Configuração |
 | :--- | :--- |
-| OpenCode | Automática: `byom up` adiciona o provedor e define o modelo padrão |
-| dsh (DeepSeek harness) | Automática: `byom up` adiciona o provedor `byom` e define o modelo padrão |
+| OpenCode | Automática pela TUI: a tela **Configurar harness** adiciona o provedor e define o modelo padrão |
+| dsh (DeepSeek harness) | Automática pela TUI: a tela **Configurar harness** adiciona o provedor `byom` e define o modelo padrão |
 | Aider | `OPENAI_API_BASE=http://127.0.0.1:4000/v1` e `OPENAI_API_KEY=dummy` |
 | Cline | Provedor compatível com OpenAI usando URL base `http://127.0.0.1:4000/v1` |
 
-**OpenCode:** `byom up` mescla o provedor, o plugin de descoberta e os aliases
-32k/256k na configuração global (`$XDG_CONFIG_HOME/opencode` ou
-`~/.config/opencode`), preservando o restante. Use `--opencode-config <arquivo>`
-para indicar outro caminho e reinicie o OpenCode após as alterações. Arquivos
-JSONC (com comentários ou vírgulas finais) não são reescritos, fazendo o `up`
-abortar antes de alocar uma GPU.
+**OpenCode:** a tela **Configurar harness (OpenCode / dsh)** da TUI mescla o
+provedor, o plugin de descoberta e os aliases 32k/256k na configuração global
+(`$XDG_CONFIG_HOME/opencode` ou `~/.config/opencode`), preservando o restante.
+A variável `OPENCODE_CONFIG` aponta para outro caminho, e é preciso reiniciar o
+OpenCode após as alterações. Arquivos JSONC (com comentários ou vírgulas finais)
+não são reescritos: a tela exibe o bloco para inserção manual. O `byom up` não
+toca em nenhum arquivo de agente, então um `opencode.jsonc` nunca derruba a
+etapa `[2/5]`.
 
-**dsh:** se `~/.dsh/profiles/desktop/cordis.patch.yml` existir (ou
-`--dsh-config <arquivo>` for informado), `byom up` adiciona `providers.byom` à
-entrada `llm-pi-ai` (compatível com OpenAI, `baseURL` apontando para o proxy
+**dsh:** a tela **Configurar harness** adiciona `providers.byom` à entrada
+`llm-pi-ai` de `~/.dsh/profiles/desktop/cordis.patch.yml` (criando o arquivo se
+não existir) (compatível com OpenAI, `baseURL` apontando para o proxy
 local, o modelo com o `contextWindow` do perfil ativo e `apiKeyEnv: BYOM_API_KEY`
 caso ainda não haja uma chave definida) e define `agent-default-model` como
 `byom`. Nada mais é alterado ou removido: outros provedores, modelos, variáveis
 de chave de API, entradas e comentários permanecem intactos. Exporte qualquer
 valor, por exemplo `export BYOM_API_KEY=dummy` (o proxy não valida a chave),
 antes de iniciar o dsh. O arquivo é editado como texto; arquivos inválidos (não
-lista, indentados com tab ou com bloco `byom` fora do padrão) abortam o `up`
-antes de alocar uma GPU (mantendo o arquivo intocado). Reinicie o dsh após as
-alterações.
+lista, indentados com tab ou com bloco `byom` fora do padrão) fazem a tela
+reportar a falha sem tocar no arquivo (o `byom up` nem chega a olhar para ele).
+Reinicie o dsh após as alterações.
 
 **Não suportados:** Cursor (as requisições partem do backend do Cursor e não
 alcançam seu `localhost`) e Claude Code (usa a API Messages da Anthropic em
@@ -538,7 +545,7 @@ informa o encerramento da sessão alocada.
 | `Backend rejected accelerator` | Conta sem cota ou elegibilidade para a GPU solicitada (HTTP 400) | Escolha outra GPU em `config.toml` ou pela TUI (`Selecionar GPU`) e tente novamente |
 | `a porta 4000 do proxy já está em uso` / `a porta 4001 do túnel já está em uso` | Outro processo ocupa uma porta local necessária | Encerre esse processo ou rode `byom down` antes de alocar a GPU |
 | `Worker did not become ready within ... (last state: ...)` | Modelo não carregou, túnel caiu ou cota acabou | Use o último estado como pista, rode `byom status` e leia os logs da VM (ver `docs/troubleshooting.md`) |
-| `Harness config restored` | Uma falha de `up`/`down` devolveu o modelo padrão ao OpenCode/dsh | Nenhuma ação: o cliente volta a apontar para o modelo anterior |
+| `Harness config restored` | O `down` devolveu o modelo padrão ao OpenCode/dsh a partir do registro de harness | Nenhuma ação: o cliente volta a apontar para o modelo anterior |
 | `Unknown: could not confirm deallocation` | O Colab não confirmou o fim da VM | Confira no painel do Colab e rode `byom down` novamente; o estado local foi mantido |
 
 ## Problemas conhecidos
@@ -565,7 +572,7 @@ onde `<endpoint>` é o segundo campo na saída de `colab sessions`.
 Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
 
 * **Valores documentados são dados do catálogo.** `reasoning_effort`,
-  `thinking_policy` do Gemma 4, `generation_defaults` do Qwen-Image e do Turbo
+  `thinking_policy` do Gemma 4, `generation_defaults` do Qwen-Image, do Turbo e do Omni
   (`steps`, `guidance` e, quando o checkpoint exige, `sample_method` e
   `custom_sigmas`) e ambos os
   números de contexto ficam em `src/byom/catalog.py`; os perfis os herdam e o
@@ -573,7 +580,7 @@ Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
   registradas no catálogo e nas tabelas acima. Nenhum perfil repete `medium`,
   `25`, `8` ou um máximo de contexto documentado.
 * **O contexto não é reduzido silenciosamente.** `PROFILE_CONTEXTS` lista todos
-  os 29 perfis com contexto doc, contexto servido, GPU e motivo. `byom models`
+  os 39 perfis com contexto doc, contexto servido, GPU e motivo. `byom models`
   imprime ambos; `check_fit` continua usando o valor servido de `config.toml`.
   Elevar um perfil ao máximo documentado sem uma GPU maior está explicitamente
   fora de escopo.
@@ -592,7 +599,9 @@ Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
   tratá-lo como variante do modelo de 25 passos faria o padrão do catálogo
   servir a agenda errada. `qwen-image-2.1-turbo-uncensored` tem
   `generation_defaults` próprios, e cada variante é o par encoder + denoiser
-  (AD-Q4_K na T4, Q8_0 na L4).
+  (AD-Q4_K na T4, Q8_0 na L4). O Omni da ChatR Labs é outra entrada própria:
+  adaptador rank-128 em LoRA 1.0, 35 passos, CFG 5.0 e licença de pesquisa
+  (não comercial).
 * **`state.json` corrompido bloqueia `up`.** Arquivo ausente significa "sem
   sessão"; arquivo ilegível ou inválido é erro. `up` também verifica
   `orphan_assignments()` tanto no caminho normal quanto com `--force` e

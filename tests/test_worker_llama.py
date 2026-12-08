@@ -81,6 +81,37 @@ def test_flash_attn_ausente_quando_o_perfil_nao_declara(build_module):
 
 
 # ---------------------------------------------------------------------------
+# Engram do Qwen4: mmap + lazy + override de tensor
+# ---------------------------------------------------------------------------
+
+
+def test_load_mode_lazy_mode_e_override_tensor_viram_flags(build_module):
+    argv = build_module.build_llama_args(
+        _cfg(
+            load_mode="mmap",
+            lazy_mode="on",
+            override_tensor=["per_layer_token_embd=CPU", r"blk\.3\.indexer=CPU"],
+        )
+    )
+
+    assert _valor(argv, "--load-mode") == "mmap"
+    assert _valor(argv, "--lazy-mode") == "on"
+    assert argv.count("-ot") == 2
+    primeira = argv.index("-ot")
+    assert argv[primeira + 1] == "per_layer_token_embd=CPU"
+    segunda = argv.index("-ot", primeira + 1)
+    assert argv[segunda + 1] == r"blk\.3\.indexer=CPU"
+
+
+def test_flags_do_engram_ausentes_quando_o_perfil_nao_declara(build_module):
+    argv = build_module.build_llama_args(_cfg())
+
+    assert "--load-mode" not in argv
+    assert "--lazy-mode" not in argv
+    assert "-ot" not in argv
+
+
+# ---------------------------------------------------------------------------
 # Sampling: temp/top_p/top_k/min_p + presença e repetição
 # ---------------------------------------------------------------------------
 
@@ -845,3 +876,60 @@ def test_driver_igual_ou_mais_novo_passa(prepare_module, monkeypatch):
     for versao in ("575.51", "575.51.03", "580.65.06"):
         monkeypatch.setattr(prepare_module, "nvidia_driver_version", lambda v=versao: v)
         assert prepare_module.check_nvidia_driver() == versao
+
+
+# ---------------------------------------------------------------------------
+# Extração de arquivo: symlink não pode escrever fora do destino
+# ---------------------------------------------------------------------------
+def _tar_com_symlink_escapando() -> bytes:
+    """tar.gz com `escape -> <fora>` (symlink) e `escape/pwned.txt` (arquivo comum).
+
+    O nome do arquivo é inofensivo e passa por qualquer checagem que só olhe
+    nomes; quem escapa é o symlink, que o `extractall` cria antes de escrever.
+    """
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        link = tarfile.TarInfo("escape")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "../fora"
+        tar.addfile(link)
+        data = b"conteudo plantado\n"
+        arquivo = tarfile.TarInfo("escape/pwned.txt")
+        arquivo.size = len(data)
+        tar.addfile(arquivo, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def test_extract_recusa_symlink_que_escapa_do_destino(tmp_path, prepare_module):
+    """O arquivo extraído não pode aparecer fora do destino."""
+    archive = tmp_path / "payload.tar.gz"
+    archive.write_bytes(_tar_com_symlink_escapando())
+    dest = tmp_path / "dest"
+    fora = tmp_path / "fora"
+    fora.mkdir()
+
+    with pytest.raises(ValueError):
+        prepare_module.extract(archive, dest)
+
+    assert not (fora / "pwned.txt").exists(), "escrita fora do destino aconteceu"
+    assert not (tmp_path / "pwned.txt").exists(), "escrita fora do destino aconteceu"
+
+
+def test_extract_aceita_tarball_normal(tmp_path, prepare_module):
+    """Um tarball sem links continua sendo extraído normalmente."""
+    import io
+    import tarfile
+
+    archive = tmp_path / "ok.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        data = b"binario\n"
+        info = tarfile.TarInfo("llama.cpp/llama-server")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+
+    prepare_module.extract(archive, tmp_path / "dest")
+
+    assert (tmp_path / "dest" / "llama.cpp" / "llama-server").read_bytes() == b"binario\n"
