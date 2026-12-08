@@ -394,6 +394,7 @@ NOMES_RUNTIMES: dict[str, str] = {
 }
 
 ESFORCO_RACIOCINIO_PT: dict[str, str] = {
+    "off": "desativado",
     "none": "desativado",
     "minimal": "mínimo",
     "low": "baixo",

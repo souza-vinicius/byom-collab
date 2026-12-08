@@ -35,7 +35,7 @@ GIB = 2**30
 #: União dos valores documentados pelas páginas conferidas em 2026-11-23.
 #: Inkling: blog HF + chat_template.jinja; Qwen3.8 e Muse: páginas Unsloth.
 #: String livre (inclusive número) NÃO é aceita nesta fronteira.
-REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+REASONING_EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 DOCS_CHECKED_ON = "2026-11-23"
 
