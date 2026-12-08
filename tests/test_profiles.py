@@ -46,10 +46,14 @@ PROFILE_IDS = {
     "qwen4-35b-a3b-q3",
     "qwen4-35b-a3b-q4",
     "qwen4-35b-a3b-q6",
+    "qwen4-35b-a3b-ad-iq2xxs",
     "qwen4-35b-a3b-ad-iq3s",
     "qwen4-35b-a3b-ad-iq4xs",
     "qwen4-35b-a3b-ad-q4km",
     "qwen4-35b-a3b-ad-q6k",
+    "qwen4-35b-a3b-sc117-q3",
+    "qwen4-35b-a3b-sc117-q4",
+    "qwen4-35b-a3b-sc117-q6",
     "qwen-image-2.1-omni-uncensored-q4km",
     "qwen-image-2.1-omni-uncensored-q8",
 }
@@ -189,7 +193,11 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
     assert payload["worker"]["load_mode"] == "mmap"
     assert payload["worker"]["lazy_mode"] == "on"
     assert payload["worker"]["override_tensor"] == ["per_layer_token_embd=CPU"]
-    assert payload["worker"]["spec"] == {"type": "draft-mtp", "n_max": 2}
+    assert payload["worker"]["spec"] == {
+        "type": "draft-mtp",
+        "n_max": 2,
+        "sampling": "probabilistic",
+    }
     assert payload["worker"]["mmproj_pattern"] == "mmproj-BF16.gguf"
 
     session_file = tmp_path / "session.json"
@@ -205,10 +213,64 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
     assert args[args.index("--load-mode") + 1] == "mmap"
     assert args[args.index("--lazy-mode") + 1] == "on"
     assert args[args.index("-ot") + 1] == "per_layer_token_embd=CPU"
+    assert args[args.index("-fa") + 1] == "on"
+    assert args[args.index("--parallel") + 1] == "1"
+    assert args[args.index("-b") + 1] == "4096"
+    assert args[args.index("-ub") + 1] == "1024"
+    assert args[args.index("--cache-ram") + 1] == "0"
     assert args[args.index("--spec-type") + 1] == "draft-mtp"
     assert args[args.index("--spec-draft-n-max") + 1] == "2"
+    assert args[args.index("--spec-draft-sampling") + 1] == "probabilistic"
     assert "--model-draft" not in args
     assert args[args.index("--mmproj") + 1].endswith("mmproj-BF16.gguf")
+
+
+@pytest.mark.parametrize(
+    "profile_id",
+    [
+        "qwen4-35b-a3b-ad-iq2xxs",
+        "qwen4-35b-a3b-ad-iq3s",
+        "qwen4-35b-a3b-ad-iq4xs",
+        "qwen4-35b-a3b-ad-q4km",
+        "qwen4-35b-a3b-ad-q6k",
+        "qwen4-35b-a3b-sc117-q3",
+        "qwen4-35b-a3b-sc117-q4",
+        "qwen4-35b-a3b-sc117-q6",
+    ],
+)
+def test_perfis_qwen4_uncensored_aplicam_flags_tunadas_e_mtp_probabilistico(
+    tmp_path: Path, profile_id: str
+):
+    cfg = config.Config()
+    config.apply_profile(cfg, profile_id)
+    tar_path = tmp_path / "worker.tar.gz"
+    state = config.State(session="s", endpoint="", nonce="test", created_at="now")
+    cli._build_worker_tar(cfg, state, tar_path)
+
+    with tarfile.open(tar_path, "r:gz") as archive:
+        payload = json.load(archive.extractfile("session.json"))
+    session_file = tmp_path / "session.json"
+    session_file.write_text(json.dumps(payload), encoding="utf-8")
+    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    result = subprocess.run(
+        [sys.executable, str(command_script), str(session_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    args = shlex.split(result.stdout.removeprefix("exec ").strip())
+    assert args[args.index("-fa") + 1] == "on"
+    assert args[args.index("--parallel") + 1] == "1"
+    assert args[args.index("-b") + 1] == "4096"
+    assert args[args.index("-ub") + 1] == "1024"
+    assert args[args.index("--cache-ram") + 1] == "0"
+    assert args[args.index("--spec-type") + 1] == "draft-mtp"
+    assert args[args.index("--spec-draft-n-max") + 1] == "2"
+    assert args[args.index("--spec-draft-sampling") + 1] == "probabilistic"
+    if profile_id == "qwen4-35b-a3b-ad-iq2xxs":
+        assert "--mmproj" not in args
+    else:
+        assert "--mmproj" in args
 
 
 def test_perfis_nao_repetem_reasoning_nem_steps():

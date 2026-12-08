@@ -1,0 +1,51 @@
+name = "Qwen4 35B-A3B Uncensored (AD-IQ2_XXS, 32K)"
+description = "Abliterado 2 bit para T4 (15 GiB, só texto): engram no SSD, MTP probabilístico."
+opencode_output_limit = 8192
+runtime = "llama-cpp"
+catalog_model = "qwen4-35b-a3b"
+catalog_variant = "ad-iq2xxs"
+
+[config]
+model = "qwen4-35b-a3b"
+served_model_name = "qwen4-35b-a3b-uncensored"
+max_model_len = 32768
+gpu = "T4"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = true
+tool_call_parser = "qwen3_coder"
+reasoning_parser = "qwen3"
+
+# Arquivo único de 23.139.428.640 B = 21,55 GiB; PLE Q4_0 de 11.520.258.048 B
+# (10,73 GiB) fica no SSD, deixando 10,82 GiB residentes. Sem mmproj na T4
+# (projetor na GPU estoura 15 GiB; em CPU derruba decode em 30%).
+[worker]
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_dir = "llama.cpp"
+model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+model_patterns = ["Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS.gguf"]
+main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS.gguf"
+llama_jinja = true
+flash_attn = true
+parallel = 1
+batch_size = 4096
+ubatch_size = 1024
+cache_ram = 0
+load_mode = "mmap"
+lazy_mode = "on"
+override_tensor = ["per_layer_token_embd=CPU"]
+
+[worker.sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+
+[worker.spec]
+type = "draft-mtp"
+n_max = 2
+sampling = "probabilistic"

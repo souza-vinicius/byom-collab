@@ -34,6 +34,11 @@ model_patterns = [
 main_pattern = "UD-Q6_K_XL/*-00001-of-00002.gguf"
 mmproj_pattern = "mmproj-BF16.gguf"
 llama_jinja = true
+flash_attn = true
+parallel = 1
+batch_size = 4096
+ubatch_size = 1024
+cache_ram = 0
 load_mode = "mmap"
 lazy_mode = "on"
 override_tensor = ["per_layer_token_embd=CPU"]
@@ -47,3 +52,4 @@ min_p = 0.0
 [worker.spec]
 type = "draft-mtp"
 n_max = 2
+sampling = "probabilistic"

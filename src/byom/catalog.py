@@ -524,7 +524,8 @@ PROVIDER_SOURCES: dict[str, str] = {
     "qwen4-35b-a3b": (
         "https://huggingface.co/Qwen/Qwen4-35B-A3B (2026-12-07) é o repo oficial da "
         "família Qwen; https://huggingface.co/Qwen declara 'the large language model "
-        "family built by Alibaba Cloud'. As variantes uncensored são GGUFs da AtomicChat"
+        "family built by Alibaba Cloud'. As variantes uncensored são GGUFs da "
+        "AtomicChat (`ad-*`) e da SC117 (`sc117-*`, Apache-2.0 sobre Unsloth Dynamic)"
     ),
     "gemma-4": (
         "https://huggingface.co/google/gemma-4-31B-it (2026-11-24): 'built by Google "
@@ -861,6 +862,18 @@ MODELS: tuple[ModelEntry, ...] = (
                     vision_gib=0.84,
                     notes=("Shard 1 de 30.450.999.392 B = 28,36 GiB; o engram de "
                            "21.760.487.616 B = 20,27 GiB fica no shard 2.",)),
+            Variant("ad-iq2xxs", "AD-IQ2_XXS (2 bit, uncensored)", 10.82, 32_768, "T4",
+                    context_doc=1_048_576,
+                    context_reason="10,82 GiB de pesos (AD-IQ2_XXS, sem o engram de 10,73 GiB "
+                                   "e sem projetor de visão) + 2 de runtime + 0,79 de KV em "
+                                   "32K = 13,61, mais 1,0 de folga = 14,61 < 15 GiB da T4.",
+                    vision_gib=0.0,
+                    notes=("`Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS.gguf` tem "
+                           "23.139.428.640 B = 21,55 GiB; o PLE Q4_0 de 11.520.258.048 B "
+                           "(10,73 GiB) fica no SSD, deixando 10,82 GiB residentes. "
+                           "Text-only na T4 (mmproj na GPU causou OOM em 15 GiB e "
+                           "--no-mmproj-offload derrubou decode em 30%, medido em 2026-12-08). "
+                           "Top-1 76,79%, KL 0,4258, 0/20 EN / 0/20 XSTest (card AtomicChat).",)),
             Variant("ad-iq3s", "AD-IQ3_S (3 bit, uncensored)", 18.19, 65_536, "L4",
                     context_doc=1_048_576,
                     context_reason="18,19 GiB de pesos (AD-IQ3_S, sem o engram de 10,75 GiB) "
@@ -899,6 +912,42 @@ MODELS: tuple[ModelEntry, ...] = (
                     notes=("Dois shards (44.791.266.816 + 9.350.910.976 B = 50,42 GiB); o "
                            "PLE de 20,29 GiB fica no shard 1 e é lido do SSD, deixando "
                            "30,13 GiB residentes. Top-1 89,71%, KL 0,0950 contra o BF16.",)),
+            Variant("sc117-q3", "UD-Q3_K_XL (3 bit, uncensored • SC117)", 18.03, 65_536, "L4",
+                    context_doc=1_048_576,
+                    context_reason="18,03 GiB de pesos (SC117 UD-Q3_K_XL, sem o engram de "
+                                   "10,73 GiB no shard 2) + 0,84 de visão + 2 de runtime + "
+                                   "1,57 de KV em 64K = 22,44, mais 1,2 = 23,64 <= 24 GiB da L4.",
+                    vision_gib=0.84,
+                    notes=("`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF` (Apache-2.0): transplante "
+                           "direto sobre Unsloth Dynamic v3.1 com cabeça MTP sincronizada ao "
+                           "fix oficial de 2026-12-07 (`e45bb952`). Shard 1: 19.360.743.520 B "
+                           "= 18,03 GiB; shard 2 PLE: 11.520.258.240 B = 10,73 GiB. KLD "
+                           "0,035-0,040, Same-Top 92%, 0/20 recusas EN.",)),
+            Variant("sc117-q4", "UD-Q4_K_XL (4 bit, uncensored • SC117)", 23.02, 262_144, "A100-40",
+                    context_doc=1_048_576,
+                    context_reason="23,02 GiB de pesos (SC117 UD-Q4_K_XL, sem o engram de "
+                                   "10,73 GiB no shard 2) + 0,84 de visão + 2 de runtime + "
+                                   "6,25 de KV em 256K = 32,11, mais 2,0 = 34,11 <= 40 GiB da "
+                                   "A100-40; em A100-80 atinge 1M.",
+                    vision_gib=0.84,
+                    notes=("`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF`: shard 1 de "
+                           "24.719.106.144 B = 23,02 GiB; shard 2 PLE de 10,73 GiB. "
+                           "Cabeça MTP oficial de 2026-12-07 (`e45bb952`): aceitação MTP "
+                           "14-19 pp maior que AtomicChat em teste pareado no Colab (+20-31% "
+                           "decode, 2026-12-08).",)),
+            Variant(
+                "sc117-q6", "UD-Q6_K_XL (6 bit, uncensored • SC117)", 28.36, 1_048_576, "A100-80",
+                context_doc=1_048_576,
+                context_reason=(
+                    "28,36 GiB de pesos (SC117 UD-Q6_K_XL, sem o engram de "
+                    "20,27 GiB no shard 2) + 0,84 de visão + 2 de runtime + "
+                    "25,00 de KV em 1M = 56,20, mais 4,0 = 60,20 <= 80 GiB da "
+                    "A100-80."
+                ),
+                vision_gib=0.84,
+                notes=("`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF`: shard 1 de "
+                       "30.450.999.392 B = 28,36 GiB; shard 2 PLE de 21.760.487.616 B = "
+                       "20,27 GiB. MTP sincronizado (`e45bb952`) + KLD ~0,035.",)),
         ),
         QWEN4_SOURCE,
         provider="Qwen (Alibaba Cloud)",
@@ -910,17 +959,22 @@ MODELS: tuple[ModelEntry, ...] = (
             "tem 902.822.144 B = 0,84 GiB. O engram fica em CPU/SSD com "
             "`--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, então o "
             "orçamento cobra só o shard 1 (pesos residentes).",
-            "MTP: todos os GGUFs Unsloth trazem a cabeça embutida; o argv usa "
-            "`--spec-type draft-mtp --spec-draft-n-max 2` (sem `-md`). Build fixada "
-            "`b13054` (2026-12-07), primeiro release com o arch `qwen4exp` do PR "
-            "#33626 e com `--load-mode`/`--lazy-mode`.",
+            "MTP e tuning no Colab (medido em 2026-12-08): todos os GGUFs Unsloth, "
+            "SC117 e AtomicChat (conferido nos headers GGUF: `nextn_kv=1` e 30 tensores "
+            "`blk.40.*`) trazem a cabeça embutida; o argv usa `--spec-type draft-mtp "
+            "--spec-draft-n-max 2 --spec-draft-sampling probabilistic` (evita queda de "
+            "aceitação em temp=1.0), `-fa on`, `--parallel 1` (-226 a -434 MiB VRAM nos "
+            "slots GDN), `-b 4096 -ub 1024` (+16-29% prefill) e `--cache-ram 0` (mantém "
+            "RAM livre para o page cache do engram PLE preservando reuso de KV em VRAM). "
+            "Build fixada `b13054` (2026-12-07); quando o release com PR #33682 (sparse "
+            "FA q8_0) e PR #33868 (GDN fusion) sair, KV q8_0 dobrará o contexto sem perda.",
             "Sampling de thinking (default): 1.0/0.95/20/0.0; non-thinking: "
             "0.7/0.80/20/0.0 + `presence_penalty` 1.5. `reasoning_effort` default "
             "`high`; níveis xhigh/high/low/off (`enable_thinking=false` = off).",
-            "Variantes `ad-*`: GGUFs abliterados da AtomicChat sobre o mesmo base "
-            "Apache-2.0; o engram vem no mesmo arquivo e o orçamento cobra só os "
-            "tensores não-PLE (soma do header GGUF, 2026-12-07). Os perfis AD não "
-            "ligam MTP porque o card não documenta a cabeça.",
+            "Variantes uncensored: `ad-*` (AtomicChat, arquivo único com PLE embutido) e "
+            "`sc117-*` (SC117 sobre Unsloth Dynamic v3.1, shard 2 separado para o PLE, "
+            "cabeça MTP oficial de 2026-12-07 `e45bb952` e KLD 0,035-0,040 — +20-31% mais "
+            "rápido em decode MTP pareado contra AtomicChat na T4).",
             "Visão: `mmproj-BF16.gguf`; o MLX 4-bit é text-only e não tem perfil "
             "(o byom roda em CUDA).",
         ),
@@ -1415,6 +1469,10 @@ PROFILE_CONTEXTS: tuple[ProfileContext, ...] = (
     ProfileContext("qwen4-35b-a3b-q6", "qwen4-35b-a3b", "q6", 1_048_576, 1_048_576, "A100-80",
                    "28,36 GiB de pesos + 0,84 de visão + 2 de runtime + 25,00 de KV em 1M "
                    "= 56,20, mais 4,0 de folga = 60,20 <= 80 GiB da A100-80."),
+    ProfileContext("qwen4-35b-a3b-ad-iq2xxs", "qwen4-35b-a3b", "ad-iq2xxs", 1_048_576, 32_768,
+                   "T4",
+                   "10,82 GiB de pesos (AD-IQ2_XXS, sem o engram de 10,73 GiB e sem visão) "
+                   "+ 2 de runtime + 0,79 de KV em 32K = 13,61, mais 1,0 = 14,61 < 15 GiB da T4."),
     ProfileContext("qwen4-35b-a3b-ad-iq3s", "qwen4-35b-a3b", "ad-iq3s", 1_048_576, 65_536, "L4",
                    "18,19 GiB de pesos (AD-IQ3_S, sem o engram de 10,75 GiB) + 0,84 de "
                    "visão + 2 de runtime + 1,57 de KV em 64K = 22,60, mais 1,2 = 23,80 "
@@ -1434,6 +1492,20 @@ PROFILE_CONTEXTS: tuple[ProfileContext, ...] = (
                    "30,13 GiB de pesos (AD-Q6_K, sem o engram de 20,29 GiB) + 0,84 de "
                    "visão + 2 de runtime + 25,00 de KV em 1M = 57,97, mais 4,0 = 61,97 "
                    "<= 80 GiB da A100-80."),
+    ProfileContext("qwen4-35b-a3b-sc117-q3", "qwen4-35b-a3b", "sc117-q3", 1_048_576, 65_536, "L4",
+                   "18,03 GiB de pesos (SC117 UD-Q3_K_XL, sem o engram de 10,73 GiB) + "
+                   "0,84 de visão + 2 de runtime + 1,57 de KV em 64K = 22,44, mais 1,2 = "
+                   "23,64 <= 24 GiB da L4."),
+    ProfileContext("qwen4-35b-a3b-sc117-q4", "qwen4-35b-a3b", "sc117-q4", 1_048_576, 262_144,
+                   "A100-40",
+                   "23,02 GiB de pesos (SC117 UD-Q4_K_XL, sem o engram de 10,73 GiB) + "
+                   "0,84 de visão + 2 de runtime + 6,25 de KV em 256K = 32,11, mais 2,0 = "
+                   "34,11 <= 40 GiB da A100-40; em A100-80 atinge 1M."),
+    ProfileContext("qwen4-35b-a3b-sc117-q6", "qwen4-35b-a3b", "sc117-q6", 1_048_576, 1_048_576,
+                   "A100-80",
+                   "28,36 GiB de pesos (SC117 UD-Q6_K_XL, sem o engram de 20,27 GiB) + "
+                   "0,84 de visão + 2 de runtime + 25,00 de KV em 1M = 56,20, mais 4,0 = "
+                   "60,20 <= 80 GiB da A100-80."),
 
 )
 

@@ -400,14 +400,18 @@ def test_contexto_documentado_servido_e_motivo():
     assert served["qwen4-35b-a3b-q3"] == 65_536
     assert served["qwen4-35b-a3b-q4"] == 262_144
     assert served["qwen4-35b-a3b-q6"] == 1_048_576
+    assert served["qwen4-35b-a3b-ad-iq2xxs"] == 32_768
     assert served["qwen4-35b-a3b-ad-iq3s"] == 65_536
     assert served["qwen4-35b-a3b-ad-iq4xs"] == 524_288
     assert served["qwen4-35b-a3b-ad-q4km"] == 262_144
     assert served["qwen4-35b-a3b-ad-q6k"] == 1_048_576
+    assert served["qwen4-35b-a3b-sc117-q3"] == 65_536
+    assert served["qwen4-35b-a3b-sc117-q4"] == 262_144
+    assert served["qwen4-35b-a3b-sc117-q6"] == 1_048_576
     assert served["qwen-image-2.1-omni-uncensored-q4km"] == 1
     assert served["qwen-image-2.1-omni-uncensored-q8"] == 1
     assert all(item.reason for item in catalog.PROFILE_CONTEXTS)
-    assert len(served) == 39
+    assert len(served) == 43
 
 
 def test_qwen4_kv_e_orcamento():
@@ -425,10 +429,18 @@ def test_qwen4_kv_e_orcamento():
     model = catalog.model_by_id("qwen4-35b-a3b")
     assert model.reasoning_effort == "high"
     assert model.sampling == {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
-    assert len(model.variants) == 8
-    assert all(v.vision_gib == 0.84 for v in model.variants)
+    assert len(model.variants) == 12
+    assert all(
+        (v.vision_gib == 0.0 if v.id == "ad-iq2xxs" else v.vision_gib == 0.84)
+        for v in model.variants
+    )
     assert catalog.variant_by_id("qwen4-35b-a3b", "q6").context == 1_048_576
 
+    assert catalog.check_fit("qwen4-35b-a3b", "ad-iq2xxs", "T4", 32_768).fits
+    assert not catalog.check_fit("qwen4-35b-a3b", "ad-iq2xxs", "T4", 65_536).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "sc117-q3", "L4", 65_536).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "sc117-q4", "A100-40", 262_144).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "sc117-q6", "A100-80", 1_048_576).fits
     assert catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 32_768).fits
     assert not catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 65_536).fits
     assert catalog.check_fit("qwen4-35b-a3b", "q4", "A100-40", 262_144).fits
