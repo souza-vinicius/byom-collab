@@ -4,7 +4,7 @@ title: Worker Runtime, Binaries and CUDA Libraries
 description: How the Colab worker goes from an uploaded bundle to a serving runtime: bootstrap steps, pinned binaries, CUDA 12 library resolution, and the gateway that owns readiness on the session's vllm_port.
 tags: [worker, bootstrap, cuda, llama-cpp, gateway, tmux, readiness]
 status: stable
-generated: { by: hermes/deepseek-v4.1-flash, at: 2026-11-28T20:47:00Z }
+generated: { by: antigravity/opus, at: 2026-12-09T03:30:00Z }
 sources:
   - id: bootstrap
     resource: /worker/bootstrap.sh
@@ -30,6 +30,12 @@ sources:
   - id: prism-cuda-133
     resource: https://github.com/PrismML-Eng/llama.cpp/releases/tag/prism-b12128-d7b2896
     title: PrismML fork assets (CUDA 12.8 and 13.3)
+  - id: llama-b13084
+    resource: https://github.com/ggml-org/llama.cpp/releases/tag/b13084
+    title: Upstream b13084 CUDA 12.8 asset pinned by Qwen4 profiles (PR #33682 + #34030)
+  - id: proxy
+    resource: /src/byom/proxy.py
+    title: Local HTTP proxy and FIRST_BYTE_DEADLINE_S = 300.0 s for long-context streaming TTFT
 ---
 
 # Worker Runtime, Binaries and CUDA Libraries
@@ -53,7 +59,12 @@ after the gateway, which owns readiness, reaches it on loopback.
    reused on retry. If an SSH/WebSocket drop interrupts bootstrap, `cli._bootstrap_worker`
    reconnects (up to 3 attempts) and resumes `bootstrap.sh` idempotently.
 4. `build_vllm_command.py` turns `session.json` and the manifest into
-   `runtime.cmd`, a single `exec` line for vLLM, llama-server or sd-server.
+   `runtime.cmd`, a single `exec` line for vLLM, llama-server or sd-server. For
+   `llama-cpp`, `[worker]` tuning flags (`parallel`, `flash_attn`, `batch_size`,
+   `ubatch_size`, `cache_ram`, `load_mode`, `lazy_mode`, `override_tensor`),
+   `kv_cache_dtype = "q8_0"` (`-ctk q8_0 -ctv q8_0`) and `[worker.spec]`
+   (`--spec-draft-sampling`) are validated at profile load and emitted into the
+   `llama-server` argv.
 5. `bootstrap.sh` starts two tmux windows: the runtime (`run_runtime.sh` or
    `run_vllm.sh`) and the gateway (`run_gateway.sh`). It then verifies that the
    runtime PID written to `vllm.pid` is alive and prints the end of the runtime
@@ -108,9 +119,12 @@ and `libcuda.so.1`. On the current image:
   VM's `sshd` already exports in `LD_LIBRARY_PATH`.
 
 `run_runtime.sh` prepends the `nvidia/*/lib` directories to `LD_LIBRARY_PATH`
-before executing `runtime.cmd`. Without that, the server dies in the loader with
-`error while loading shared libraries: libcudart.so.12`, which is what used to
-look like a generic `server exited unexpectedly`.
+and exports `CUDA_CACHE_MAXSIZE=2147483648` (2 GiB) before executing
+`runtime.cmd`. Without the library path, the server dies in the loader with
+`error while loading shared libraries: libcudart.so.12`. Without raising the
+CUDA PTX cache cap (NVIDIA default is 256 MiB), T4 (`sm_75`) PTX compilation
+for Qwen4 `b13084` (`171–188 MiB` measured in `/root/.nv/ComputeCache`) risks
+evicting compiled kernels mid-session and re-triggering ~3 min JIT stalls.
 
 ## The gateway
 
@@ -123,12 +137,20 @@ runtime, which also listens on loopback only. It:
   instead of hanging silently while reasoning tokens stream. A delta carrying
   **both** `reasoning_content` and `content` closes the block before the answer
   instead of dropping the thought or leaking the raw field (which `llm` never
-  renders),
-- polls `GET /v1/models` every 2 s, runs a short multi-token warmup request on
-  `llama-cpp` before setting `model_ready = True` so multi-token PTX prompt kernels
-  compile during `[5/5]` rather than stalling the user's first prompt, and verifies
-  `vllm_pid_file` liveness (`_check_runtime_alive`) when unready so a crashed
-  runtime marks `vllm_down: true` with the tail of `/content/byom/logs/<runtime>.log`,
+  renders). For Qwen4 requests, the gateway also normalizes conflicting Jinja
+  thinking kwargs: `enable_thinking: false` suppresses the default
+  `reasoning_effort` injection, and `reasoning_effort: "off"` injects
+  `enable_thinking: false` (preventing upstream Jinja template HTTP 500s),
+- polls `GET /v1/models` every 2 s, runs a short multi-token warmup request
+  (`max_tokens: 4`, compiling both multi-token prefill and MTP speculative
+  decode kernels on T4) on `llama-cpp` before setting `model_ready = True` so
+  multi-token PTX prompt kernels compile during `[5/5]` rather than stalling the
+  user's first prompt, and verifies `vllm_pid_file` liveness (`_check_runtime_alive`)
+  when unready so a crashed runtime marks `vllm_down: true` with the tail of
+  `/content/byom/logs/<runtime>.log`,
+- on the local client side, `proxy.py` allows `FIRST_BYTE_DEADLINE_S = 300.0` s
+  before the first streaming SSE byte so long-context prefills on slower GPUs
+  (e.g. 24K prompt on T4 taking ~51 s TTFT) do not time out prematurely,
 - bounds that warmup (`WARMUP_TIMEOUT_S` = 420 s per attempt, `WARMUP_MAX_ATTEMPTS`
   = 2) and fails open afterwards: once both attempts fail (or time out), the next
   readiness poll marks the model ready anyway — the pre-warmup behavior — so a

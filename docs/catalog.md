@@ -1,10 +1,10 @@
 ---
 type: Architecture
 title: VRAM Budget and GPU Eligibility
-description: How byom decides whether a model variant fits a GPU — weights, vision projector, runtime allowance, dtype-aware KV cache (heuristic or per-architecture, including the Qwen4 QSA indexer), DSpark drafter or embedded MTP, the Qwen4 engram read from SSD, and the mandatory headroom. Includes the `strata` runtime, whose packs are one file each rather than a GGUF plus drafter.
+description: How byom decides whether a model variant fits a GPU — weights, vision projector, runtime allowance, dtype-aware KV cache (heuristic or per-architecture, including the Qwen4 QSA indexer with q8_0 K/V), DSpark drafter or embedded MTP, the Qwen4 engram (PLE in RAM or SSD), and the mandatory headroom. Includes the `strata` runtime, whose packs are one file each rather than a GGUF plus drafter.
 tags: [vram, catalog, quantizacao, kv-cache, gpu, dspark, strata, qwen4, engram, mtp]
 status: stable
-generated: { by: hermes/deepseek-v4.1-flash, at: 2026-12-07T22:30:00Z }
+generated: { by: antigravity/opus, at: 2026-12-09T03:30:00Z }
 sources:
   - id: catalog-module
     resource: /src/byom/catalog.py
@@ -44,10 +44,13 @@ sources:
     title: Unsloth Qwen4 guide (engram on SSD, MTP depth, sampling, vision projector)
   - id: qwen4-atomic
     resource: https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
-    title: AtomicChat Qwen4 uncensored GGUFs (Apache-2.0, top-1/KL table, PLE tensor per file)
-  - id: llama-b13054
-    resource: https://github.com/ggml-org/llama.cpp/releases/tag/b13054
-    title: llama.cpp b13054, first release with qwen4exp, --load-mode and --lazy-mode
+    title: AtomicChat Qwen4 uncensored GGUFs (Apache-2.0, 2-shard layout since 2026-12-08, top-1/KL table)
+  - id: qwen4-sc117
+    resource: https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF
+    title: SC117 Qwen4 abliterated Unsloth Dynamic v3.1 GGUFs (synchronized e45bb952 MTP head, KLD ~0.04)
+  - id: llama-b13084
+    resource: https://github.com/ggml-org/llama.cpp/releases/tag/b13084
+    title: llama.cpp b13084 with PR #33682 (sparse FA q8_0 KV decode) and PR #34030 (view parent reuse)
   - id: chatrlabs
     resource: https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized
     title: ChatR Labs Omni uncensored GGUFs (Qwen-Image-2.1 base, rank-128 adapter, Qwen research license)
@@ -69,9 +72,11 @@ The number it prints is a sum of five things, each from a different source:[^cat
    interpretador, contextos CUDA e buffers do servidor.
 4. **KV** — `kv_cache_gib(max_model_len, model, ...)`: proporcional ao contexto
    servido e **ao dtype que o argv realmente pede** (`KV_CACHE_DTYPE_FACTORS =
-   {"fp8": 0.5, "int8": 0.5, "fp16": 1.0, "f16": 1.0}`). Perfis vLLM herdam
-   `fp8` (`--kv-cache-dtype fp8`); llama-cpp fica em f16; perfis de imagem não
-   têm KV; `strata` herda `fp8` (`--kv fp8` do engine, 1 byte por elemento).
+   {"fp8": 0.5, "int8": 0.5, "q8_0": 34/64, "fp16": 1.0, "f16": 1.0}`). Perfis
+   vLLM herdam `fp8` (`--kv-cache-dtype fp8`); `llama-cpp` fica em `f16` por
+   padrão e aceita `kv_cache_dtype = "q8_0"` (`-ctk q8_0 -ctv q8_0`, blocos GGML
+   de 34 B para 32 elementos = 0,53125×); perfis de imagem/TTS não têm KV;
+   `strata` herda `fp8` (`--kv fp8` do engine, 1 byte por elemento).
 5. **drafter** — `catalog.drafter_gib(worker)`: 0,47 GiB quando o `[worker]`
    declara `dspark = true`, porque o llama-server carrega o drafter ao lado do
    modelo (`--model-draft`). O MTP do Qwen4 vem embutido no GGUF
@@ -100,14 +105,17 @@ Quem declara `ModelEntry.kv_shape` (`KvProfile`, com `source` + `checked_at` de
 um `config.json` oficial) sai do heurístico e passa a usar:
 
 ```
-(2 × kv_heads × head_dim + indexer_rows × indexer_head_dim) × bytes × (layers_full × ctx + layers_local × min(ctx, window))
+(2 × kv_heads × head_dim × bytes_kv) × (layers_full × ctx + layers_local × min(ctx, window))
+  + (indexer_rows × indexer_head_dim × bytes_nativo) × (layers_full × ctx)
 ```
 
 O termo `indexer_rows × indexer_head_dim` é o cache auxiliar do índice QSA do
-Qwen4, pago só nas camadas de atenção completa; vale 0 nos modelos sem índice.
+Qwen4, pago só nas camadas de atenção completa e mantido em `bytes_nativo` (`f16`)
+mesmo quando K e V são quantizados para `q8_0`; vale 0 nos modelos sem índice.
 
-arredondado **para cima** no centésimo, com `bytes` do dtype nativo do config
-multiplicado pelo fator do `kv_cache_dtype` do runtime (fp8 = metade). O Inkling
+arredondado **para cima** no centésimo, com `bytes_kv` igual ao dtype nativo do
+config multiplicado pelo fator do `kv_cache_dtype` do runtime (`fp8` = 0,5;
+`q8_0` = 34/64 = 0,53125). O Inkling
 2 Mini é o caso medido: `text_config` com 24 camadas, `local_layer_ids` de 20
 entradas (4 completas + 20 com janela de 1024), 8 heads de KV e `head_dim` 128 —
 16 KiB por token nas completas e 80 MiB fixos nas locais. Em f16: 16K = 0,33 GiB,
@@ -115,11 +123,14 @@ entradas (4 completas + 20 com janela de 1024), 8 heads de KV e `head_dim` 128 �
 
 O Qwen4-35B-A3B tem `full_attention_interval = 4` em 40 camadas: 10 completas e
 30 lineares (estado recorrente fixo), 2 heads de KV e `head_dim` 256 — 2 KiB por
-token por camada completa, 20 KiB/token nas 10. O índice QSA acrescenta uma
-cache MQA de 1 cabeça × 128 dimensões em **duas** linhas por célula (chave crua
-+ chave agrupada do k-pool), 512 B por camada e **5 KiB/token** nas 10. Total:
-**25 KiB/token**; 32K = 0,79 GiB, 64K = 1,57, 128K = 3,13, 256K = 6,25,
-512K = 12,50 e 1M = 25,00.[^qwen4-config]
+token por camada completa, 20 KiB/token nas 10 em `f16` (10,625 KiB/token em
+`q8_0`). O índice QSA acrescenta uma cache MQA de 1 cabeça × 128 dimensões em
+**duas** linhas por célula (chave crua + chave agrupada do k-pool), 512 B por
+camada e **5 KiB/token** nas 10 (sempre em `f16` no `llama.cpp`). Total:
+**25 KiB/token** em `f16` (32K = 0,79 GiB, 64K = 1,57, 256K = 6,25, 512K = 12,50,
+1M = 25,00) e **15,625 KiB/token** em `q8_0` (32K = 0,49 GiB, 64K = 0,98,
+128K = 1,96, 256K = 3,91, 512K = 7,82, 1M = 15,63 — validado na L4 real:
+economia medida de 556–744 MiB em 64K).[^qwen4-config]
 
 A interface não esconde a diferença: a tela de detalhe do perfil mostra
 `Cache KV` com o valor, o dtype e a procedência (`catalog.kv_shape_note`) — a
@@ -142,44 +153,65 @@ O perfil embarcado é `inkling-2-mini-ad-q6k-dspark` (AD-Q6_K, 128K, A100-40,
 byom mantinha deixaram de existir. O drafter vem do mesmo `model_repo` dos
 pesos (a resolução é por padrão dentro de `model_repo`), com 503.857.696 B.
 
-## Engram em SSD e MTP embutido (Qwen4)
+## Engram (PLE em RAM/SSD), KV `q8_0` e MTP embutido (Qwen4)
 
 O Qwen4-35B-A3B não é um GGUF comum: 20B dos 35B são um **engram** de n-gram
-embeddings (`per_layer_token_embd.weight`) que a Unsloth publica num shard
-separado, e o llama.cpp o lê do SSD sob demanda em vez de manter os 10,73–20,29
-GiB residentes na VRAM.[^qwen4-unsloth] Por isso `Variant.memory_gib` cobra só os
-pesos residentes: o shard 1 da Unsloth ou o total do arquivo AtomicChat menos o
-tensor PLE (medido na soma dos tensores do header GGUF, 2026-12-07).[^qwen4-atomic]
-O orçamento continua sendo o mesmo `required_vram_gib`; o que muda é o que entra
-na parcela "pesos".
+embeddings (`per_layer_token_embd.weight`) publicado no shard 2 (10,73–20,27 GiB)
+por Unsloth, SC117 e — desde a reestruturação de 2026-12-08 — também pela
+AtomicChat.[^qwen4-unsloth][^qwen4-atomic][^qwen4-sc117] O `llama.cpp` mantém
+esse tensor fora da GPU via `-ot per_layer_token_embd=CPU`, então
+`Variant.memory_gib` cobra só os pesos residentes (shard 1). O orçamento continua
+sendo o mesmo `required_vram_gib`; o que muda é o que entra na parcela "pesos".
 
-O perfil declara três campos de `[worker]`, todos validados por
+Os perfis declaram as flags de carga e tuning em `[worker]`, validadas por
 `available_profiles` antes de qualquer download:
 
 ```toml
-load_mode = "mmap"          # --load-mode mmap
-lazy_mode = "on"            # --lazy-mode on (exige mmap)
+load_mode = "mmap"                              # --load-mode mmap
+lazy_mode = "off"                               # "off" na L4/A100 (RAM >= 52 GiB); "on" na T4 (12 GiB)
 override_tensor = ["per_layer_token_embd=CPU"]  # -ot por padrão
+parallel = 1                                    # --parallel 1 (sessão single-user)
+flash_attn = "on"                               # -fa on
+batch_size = 4096                               # -b 4096
+ubatch_size = 1024                              # -ub 1024
+cache_ram = 0                                   # --cache-ram 0 (evita evicção do PLE)
 ```
 
-`--lazy-mode on|auto` sem `--load-mode mmap` é recusado; o mesmo vale para
-`override_tensor` vazio ou sem `=`. O argv monta, em `build_llama_args`, os três
-campos nessa ordem e mantém MTP e sampling depois deles.[^worker]
+Na **L4** (52 GiB de RAM) e nas **A100** (83–167 GiB de RAM), `--lazy-mode off`
+com `-ot per_layer_token_embd=CPU` carrega o shard 2 inteiro na RAM do host sem
+gastar 1 byte extra de VRAM (medido na L4: `19.852 -> 19.852 MiB`), zerando os
+page faults em disco (`4.746 -> 0 majflt`) e acelerando o decode com raciocínio
+em **+18,9%** (`47,1 -> 56,0 t/s` sem MTP; `54,9 -> 71,9 t/s` com MTP). Na
+**T4** (12 GiB de RAM), `lazy_mode = "on"` continua obrigatório porque o PLE de
+10,73 GiB não cabe em RAM.
 
-O MTP do Qwen4 é **embutido no GGUF**: o perfil usa `[worker.spec]` com
-`type = "draft-mtp"` e `n_max = 2`, e o argv emite `--spec-type draft-mtp
---spec-draft-n-max 2` sem `--model-draft`. `catalog.drafter_gib` devolve 0, então
-nenhum shard extra entra na conta. O build fixado é **b13054** (2026-12-07), o
-primeiro release com o arch `qwen4exp` (PR #33626, mergeado em 2026-12-03) e com
-as flags de engram; o asset `llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz` tem
-230.490.169 B e `sha256 fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe`.[^llama-b13054]
+Todos os 12 perfis Qwen4 fixam o build oficial **b13084** (2026-12-09,
+`llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz`, 230.492.992 B,
+`sha256 c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec`),[^llama-b13084]
+que inclui o PR #33682 (*CUDA: sparse flash attention decode for a `q8_0` K/V
+cache*) e o PR #34030 (*reuse view parents in place*). Com `kv_cache_dtype =
+"q8_0"` (`-ctk q8_0 -ctv q8_0`):
 
-Em GGUF dividido, `model_patterns` resolve **um arquivo por padrão** (o primeiro
-match), não o glob inteiro; os perfis listam explicitamente os dois shards e
-`main_pattern` aponta para o `-00001-of-00002.gguf`. O llama.cpp encontra o
-shard 2 no mesmo diretório. Os oito perfis do catálogo cobrem IQ4_XS/Q3/Q4/Q6
-da Unsloth e AD-IQ3_S/AD-IQ4_XS/AD-Q4_K_M/AD-Q6_K da AtomicChat, de 32K na L4
-a 1M na A100-80.
+- Na **L4** (VRAM real medida no Colab: **23.034 MiB = 22,49 GiB**, abaixo dos
+  24 GiB nominais): 64K com visão (`mmproj-BF16.gguf`) + MTP + `ub=1024` ocupa
+  `21.516–21.562 MiB` (`1.472 MiB` livres, contra apenas `728 MiB` em `f16`).
+  128K com visão + MTP estoura OOM na L4 real (`22.502–22.548 MiB`).
+- Na **A100-40**: o KV `q8_0` reduz 512K de 12,50 para **7,82 GiB**, dobrando o
+  contexto dos perfis 4-bit (`q4`, `ad-q4km`, `sc117-q4`) de 256K para **512K**
+  (`33,47–33,68 GiB` + 2,0 de folga ≤ 40 GiB; execução real na A100 ainda
+  não verificada por indisponibilidade HTTP 503 do Colab durante o tuning).
+
+O MTP do Qwen4 é **embutido no GGUF** (`[worker.spec] type = "draft-mtp"`,
+`sampling = "probabilistic"`), sem `--model-draft` (`catalog.drafter_gib` = 0):
+perfis **Unsloth** e **SC117** (cabeça MTP sincronizada `e45bb952`) usam
+`n_max = 3`; perfis **AtomicChat** usam `n_max = 2` (ver
+[Speculative Decoding](/speculative-decoding.md)). Em GGUF dividido,
+`model_patterns` resolve um arquivo por padrão; todos os 12 perfis listam os
+dois shards explicitamente e `main_pattern` aponta para `-00001-of-00002.gguf`.
+Os 12 perfis cobrem 4 variantes Unsloth (`iq4xs`/`q3`/`q4`/`q6`), 5 abliteradas
+AtomicChat (`ad-iq2xxs` só texto na T4 32K + `ad-iq3s`/`ad-iq4xs`/`ad-q4km`/`ad-q6k`)
+e 3 abliteradas SC117 (`sc117-q3`/`sc117-q4`/`sc117-q6`), de 32K na T4 até 1M
+na A100-80.
 
 ## Imagem: Omni Uncensored (ChatR Labs)
 
@@ -329,7 +361,7 @@ janela calculada.
 ## Onde os números aparecem
 
 A mesma conta alimenta `byom models`, a tela `Selecionar GPU` da TUI, o
-`check_compatibility` do `config.toml` e o log de atualização. A tabela dos 39
+`check_compatibility` do `config.toml` e o log de atualização. A tabela dos 43
 perfis (GPU, contexto, KV, required, folga, margem, `fits`, origem do KV,
 pipeline, drafter e engram) é regerada com `scripts/vram_table.py` e registrada
 em [Update Log](/log.md); sondas de comportamento ficam em
@@ -347,6 +379,8 @@ para o pipeline talker + code2wav; ver [Qwen3-TTS Runtime](/qwen3-tts.md).
 [^turbo-uncensored]: [Qwen-Image-2.1 Turbo Uncensored](/qwen-image-turbo-uncensored.md)
 [^qwen4-config]: https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/config.json (consultado em 2026-12-07)
 [^qwen4-unsloth]: https://unsloth.ai/docs/models/qwen4 (consultado em 2026-12-07)
-[^qwen4-atomic]: https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF (consultado em 2026-12-07)
+[^qwen4-atomic]: https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF (consultado em 2026-12-08)
+[^qwen4-sc117]: https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF (consultado em 2026-12-08)
+[^llama-b13084]: https://github.com/ggml-org/llama.cpp/releases/tag/b13084 (consultado em 2026-12-09)
 [^llama-b13054]: https://github.com/ggml-org/llama.cpp/releases/tag/b13054 (consultado em 2026-12-07)
 [^chatrlabs]: https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized (consultado em 2026-12-07)

@@ -12,8 +12,9 @@ fica ociosa para evitar desperdício de unidades de computação.
 ## Requisitos
 
 * Linux, macOS ou Windows com `ssh` disponível e [`uv`](https://docs.astral.sh/uv/).
-* A [Colab CLI](https://github.com/googlecolab/google-colab-cli), instalada e
-  autenticada (o `byom` não possui fluxo próprio de login):
+* A [Colab CLI](https://github.com/googlecolab/google-colab-cli) (`>= 0.8.1`),
+  instalada e autenticada (o `byom` não possui fluxo próprio de login; a versão
+  `0.8.0` falha no SSH com HTTP 403):
 
   ```bash
   uv tool install google-colab-cli
@@ -221,7 +222,7 @@ orçamento de `byom up` para filtrar a listagem; ele não altera a GPU declarada
 | Qwen-Image-2.1 | Qwen (Alibaba Cloud) | image | INT8-ConvRot (12,07 GiB) / GGUF Q4_K (9,22 GiB) | 12,1 / 9,2 GiB | n/a | n/a | L4 / **T4** |
 | Qwen-Image-2.1 Turbo Uncensored | Qwen (Alibaba Cloud) | image | AD-Q4_K / Q8_0 (encoder abliterado + denoiser Turbo, AtomicChat) | 9,47 / 15,81 GiB | n/a | n/a | **T4** / L4 |
 | Qwen-Image-2.1 Omni Uncensored | ChatR Labs | image | GGUF Q4_K_M / Q8_0 (adaptador Omni + componentes Qwen-Image-2.1) | 9,48 / 12,47 GiB | n/a | n/a | **T4** / L4 |
-| Qwen4 35B-A3B | Qwen (Alibaba Cloud) | llama.cpp | UD-IQ4_XS / Q3_K_XL / Q4_K_XL / Q6_K_XL + AD-IQ3_S / AD-IQ4_XS / AD-Q4_K_M / AD-Q6_K | 18,0–30,1 GiB | 1.048.576 | 32.768 / 65.536 / 262.144 / 1.048.576 | **L4** / **L4** / **A100 40** / **A100 80** |
+| Qwen4 35B-A3B | Qwen (Alibaba Cloud) | llama.cpp | Unsloth (`UD-IQ4_XS`/`Q3`/`Q4`/`Q6`) + AtomicChat (`AD-IQ2_XXS`/`AD-IQ3_S`/`AD-IQ4_XS`/`AD-Q4_K_M`/`AD-Q6_K`) + SC117 (`UD-Q3`/`Q4`/`Q6_K_XL`, abliterado) | 10,8–30,2 GiB | 1.048.576 | 32.768 / 65.536 / 524.288 / 1.048.576 | **T4** / **L4** / **A100 40** / **A100 80** |
 | Inkling 2 Mini | Thinking Machines Lab | Strata (engine nativo) | packs SQ-10 / SQ-15 / SQv2-20 | 9,75 / 13,36 / 18,04 GiB | 1.000.000 | 32.768 | T4 / L4 / L4 |
 | Qwen3-TTS | Qwen (Alibaba Cloud) | tts | 0.6B CustomVoice (2,32 GiB) / 1.7B CustomVoice (4,21 GiB) | 2,3 / 4,2 GiB + pipeline | n/a | n/a (fala) | **T4** / **L4** |
 
@@ -265,9 +266,17 @@ A redução é dado estruturado, não texto solto: `src/byom/catalog.py` mantém
 perfil com a GPU e o motivo. O cache KV cresce com o contexto **e com a
 arquitetura**: sem `ModelEntry.kv_shape` vale o heurístico de 2 GiB por 32K em
 f16 (1 GiB em fp8, o dtype que o argv pede — `--kv-cache-dtype` nos perfis
-vLLM, f16 fixo nos llama-cpp); com `kv_shape`, a conta é
-`2 × kv_heads × head_dim × bytes × (camadas completas × ctx + camadas locais ×
-min(ctx, janela))`, arredondada para cima. O Inkling 2 Mini declara a forma do
+vLLM, `f16` por padrão ou `q8_0` explícito via `-ctk/-ctv` nos `llama-cpp`);
+com `kv_shape`, a conta usa a forma exata do `config.json` (incluindo o índice
+QSA em `f16` no Qwen4, que leva o KV `q8_0` para `15,625 KiB/token` e libera
+**512K** nos perfis 4-bit da A100-40). Todos os 12 perfis Qwen4 usam o build
+oficial `b13084` (PR #33682 de sparse flash attention decode em `q8_0`),
+`lazy_mode = "off"` com PLE em RAM na L4/A100 (`"on"` na T4 de 12 GiB),
+`--parallel 1 -fa on -b 4096 -ub 1024 --cache-ram 0` e MTP embutido com
+`--spec-draft-sampling probabilistic` (`n_max = 3` em Unsloth/SC117; `n_max = 2`
+em AtomicChat). Na L4 do Colab (medido em 2026-12-09), `qwen4-35b-a3b-sc117-q3`
+atinge **95,0 t/s** (512 tok) e **83,5 t/s** (42K tok) com 0 page faults em
+disco. O Inkling 2 Mini declara a forma do
 `config.json` oficial (`4` camadas completas + `20` com janela de 1024, 16 KiB
 por token e 80 MiB fixos): 16K = 0,33 GiB, 32K = 0,58, 128K = 2,08 — contra
 1/2/8 do heurístico. `byom models` mostra ambos os números; `byom profiles` e
@@ -285,6 +294,7 @@ registrada em `ModelEntry.reasoning_source` (todas conferidas em 2026-11-23):
 | :--- | :--- | :--- |
 | Inkling 2 Mini | `high` | huggingface.co/blog/inkling2mini e `thinkingmachines/Inkling-2-Mini/chat_template.jinja` — padrão do template 0.9; escala none/minimal/low/medium/high/xhigh/max. O briefing também cita `xhigh` na avaliação da Thinking Machines, mas essa linha exata **não** foi localizada nas páginas consultadas. |
 | Qwen3.8 27B | `xhigh` | unsloth.ai/docs/models/qwen3.8.md — "xhigh (default)" e "xhigh reasoning" nas configurações de benchmark |
+| Qwen4 35B-A3B | `high` | unsloth.ai/docs/models/qwen4 e `Qwen/Qwen4-35B-A3B/README.md` — default `high`, níveis `xhigh`/`high`/`low`/`off`; o gateway normaliza `enable_thinking: false` e `reasoning_effort: "off"` para evitar erro 500 no template Jinja |
 | Muse Glimmer 30B | `high` | unsloth.ai/docs/models/muse-glimmer.md — "Thinking Settings" lista low/medium/high/xhigh e a tabela de benchmark diz "High Reasoning" |
 | Gemma 4 | nenhum | unsloth.ai/docs/models/gemma-4.md — a página **não** define `reasoning_effort`; define `<|think|>` e `enable_thinking`. Nenhum valor foi inventado. |
 | Qwen-Image-2.1 | nenhum | modelo de difusão; sem campo de raciocínio de chat |
