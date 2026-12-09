@@ -1,5 +1,5 @@
 name = "Qwen4 35B-A3B Uncensored (AD-IQ2_XXS, 32K)"
-description = "Abliterado 2 bit para T4 (15 GiB, só texto): engram no SSD, MTP probabilístico."
+description = "Abliterado 2 bit para T4 (15 GiB, só texto): engram no SSD, KV q8_0, MTP probabilístico."
 opencode_output_limit = 8192
 runtime = "llama-cpp"
 catalog_model = "qwen4-35b-a3b"
@@ -15,20 +15,25 @@ vllm_spec = "vllm"
 vllm_enforce_eager = false
 vllm_language_model_only = true
 gpu_memory_utilization = 0.92
+kv_cache_dtype = "q8_0"
 enable_auto_tool_choice = true
 tool_call_parser = "qwen3_coder"
 reasoning_parser = "qwen3"
 
-# Arquivo único de 23.139.428.640 B = 21,55 GiB; PLE Q4_0 de 11.520.258.048 B
-# (10,73 GiB) fica no SSD, deixando 10,82 GiB residentes. Sem mmproj na T4
-# (projetor na GPU estoura 15 GiB; em CPU derruba decode em 30%).
+# Build b13084 (2026-12-09): inclui PR #33682 (sparse FA decode para KV q8_0) e
+# PR #34030. Dois shards (AtomicChat 2026-12-08): shard 1 = 11.619.170.592 B
+# (10,82 GiB residentes); shard 2 = PLE Q4_0 de 11.520.258.240 B (10,73 GiB)
+# mantido lazy no SSD na T4 (12 GiB RAM). Sem mmproj na T4 (15 GiB VRAM).
 [worker]
-binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
-binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
 model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
-model_patterns = ["Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS.gguf"]
-main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS.gguf"
+model_patterns = [
+  "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf",
+  "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00002-of-00002.gguf",
+]
+main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf"
 llama_jinja = true
 flash_attn = true
 parallel = 1

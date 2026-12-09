@@ -1,5 +1,5 @@
 name = "Qwen4 35B-A3B Uncensored (AD-Q6_K, 1M)"
-description = "Abliterado 6 bit de 30,13 GiB residentes: contexto nativo de 1M na A100-80."
+description = "Abliterado 6 bit de 30,16 GiB residentes: PLE em RAM, KV q8_0 e 1M na A100-80."
 opencode_output_limit = 8192
 runtime = "llama-cpp"
 catalog_model = "qwen4-35b-a3b"
@@ -15,16 +15,18 @@ vllm_spec = "vllm"
 vllm_enforce_eager = false
 vllm_language_model_only = true
 gpu_memory_utilization = 0.92
+kv_cache_dtype = "q8_0"
 enable_auto_tool_choice = true
 tool_call_parser = "qwen3_coder"
 reasoning_parser = "qwen3"
 
-# Build b13054 (2026-12-07). Dois shards: 44.791.266.816 + 9.350.910.976 B =
-# 50,42 GiB. O PLE de 20,29 GiB fica no shard 1 e é lido do SSD; sobram
-# 30,13 GiB residentes. Top-1 89,71% / KL 0,0950 contra o BF16.
+# Build b13084 (2026-12-09): inclui PR #33682 (sparse FA decode para KV q8_0;
+# 1M em q8_0 custa 15,63 GiB vs 25,00 GiB em f16). Dois shards (AtomicChat
+# 2026-12-08): shard 1 = 32.381.690.144 B (30,16 GiB residentes); shard 2 = PLE
+# de 21.760.487.616 B (20,27 GiB) em RAM (`lazy_mode = "off"`). Top-1 89,71% / KL 0,0950.
 [worker]
-binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
-binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
 model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
 model_patterns = [
@@ -40,7 +42,7 @@ batch_size = 4096
 ubatch_size = 1024
 cache_ram = 0
 load_mode = "mmap"
-lazy_mode = "on"
+lazy_mode = "off"
 override_tensor = ["per_layer_token_embd=CPU"]
 
 [worker.sampling]

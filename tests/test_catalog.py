@@ -398,15 +398,15 @@ def test_contexto_documentado_servido_e_motivo():
     assert served["inkling-2-mini-strata-sq20"] == 32_768
     assert served["qwen4-35b-a3b-iq4xs"] == 32_768
     assert served["qwen4-35b-a3b-q3"] == 65_536
-    assert served["qwen4-35b-a3b-q4"] == 262_144
+    assert served["qwen4-35b-a3b-q4"] == 524_288
     assert served["qwen4-35b-a3b-q6"] == 1_048_576
     assert served["qwen4-35b-a3b-ad-iq2xxs"] == 32_768
     assert served["qwen4-35b-a3b-ad-iq3s"] == 65_536
     assert served["qwen4-35b-a3b-ad-iq4xs"] == 524_288
-    assert served["qwen4-35b-a3b-ad-q4km"] == 262_144
+    assert served["qwen4-35b-a3b-ad-q4km"] == 524_288
     assert served["qwen4-35b-a3b-ad-q6k"] == 1_048_576
     assert served["qwen4-35b-a3b-sc117-q3"] == 65_536
-    assert served["qwen4-35b-a3b-sc117-q4"] == 262_144
+    assert served["qwen4-35b-a3b-sc117-q4"] == 524_288
     assert served["qwen4-35b-a3b-sc117-q6"] == 1_048_576
     assert served["qwen-image-2.1-omni-uncensored-q4km"] == 1
     assert served["qwen-image-2.1-omni-uncensored-q8"] == 1
@@ -446,13 +446,18 @@ def test_qwen4_kv_e_orcamento():
 
     assert catalog.check_fit("qwen4-35b-a3b", "ad-iq2xxs", "T4", 32_768).fits
     assert not catalog.check_fit("qwen4-35b-a3b", "ad-iq2xxs", "T4", 65_536).fits
-    assert catalog.check_fit("qwen4-35b-a3b", "sc117-q3", "L4", 65_536).fits
-    assert catalog.check_fit("qwen4-35b-a3b", "sc117-q4", "A100-40", 262_144).fits
-    assert catalog.check_fit("qwen4-35b-a3b", "sc117-q6", "A100-80", 1_048_576).fits
-    assert catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 32_768).fits
-    assert not catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 65_536).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "sc117-q3", "L4", 65_536, kv_cache_dtype="q8_0").fits
+    assert catalog.check_fit(
+        "qwen4-35b-a3b", "sc117-q4", "A100-40", 524_288, kv_cache_dtype="q8_0"
+    ).fits
+    assert catalog.check_fit(
+        "qwen4-35b-a3b", "sc117-q6", "A100-80", 1_048_576, kv_cache_dtype="q8_0"
+    ).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 32_768, kv_cache_dtype="q8_0").fits
+    assert not catalog.check_fit("qwen4-35b-a3b", "iq4xs", "L4", 65_536, kv_cache_dtype="q8_0").fits
     assert catalog.check_fit("qwen4-35b-a3b", "q4", "A100-40", 262_144).fits
     assert not catalog.check_fit("qwen4-35b-a3b", "q4", "A100-40", 524_288).fits
+    assert catalog.check_fit("qwen4-35b-a3b", "q4", "A100-40", 524_288, kv_cache_dtype="q8_0").fits
     assert catalog.check_fit("qwen4-35b-a3b", "q6", "A100-80", 1_048_576).fits
     assert catalog.check_fit("qwen4-35b-a3b", "ad-iq4xs", "A100-40", 524_288).fits
     assert not catalog.check_fit("qwen4-35b-a3b", "ad-iq4xs", "A100-40", 655_360).fits

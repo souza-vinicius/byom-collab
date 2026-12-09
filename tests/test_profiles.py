@@ -162,6 +162,12 @@ def test_perfis_llama_cpp_so_declaram_kv_cache_dtype_suportado():
                 assert profile.settings["kv_cache_dtype"] in config.LLAMA_KV_DTYPES, profile.id
         elif profile.runtime == "vllm":
             assert profile.settings.get("kv_cache_dtype") == "fp8", profile.id
+        ctx_entry = catalog.profile_context(profile.id)
+        assert catalog.effective_kv_dtype(
+            profile.runtime, ctx_entry.kv_cache_dtype
+        ) == catalog.effective_kv_dtype(
+            profile.runtime, profile.settings.get("kv_cache_dtype")
+        ), profile.id
 
 
 @pytest.mark.parametrize(
@@ -190,13 +196,14 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
-    assert payload["max_model_len"] == 262_144
+    assert payload["max_model_len"] == 524_288
+    assert payload["kv_cache_dtype"] == "q8_0"
     assert payload["worker"]["load_mode"] == "mmap"
-    assert payload["worker"]["lazy_mode"] == "on"
+    assert payload["worker"]["lazy_mode"] == "off"
     assert payload["worker"]["override_tensor"] == ["per_layer_token_embd=CPU"]
     assert payload["worker"]["spec"] == {
         "type": "draft-mtp",
-        "n_max": 2,
+        "n_max": 3,
         "sampling": "probabilistic",
     }
     assert payload["worker"]["mmproj_pattern"] == "mmproj-BF16.gguf"
@@ -212,15 +219,17 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
     )
     args = shlex.split(result.stdout.removeprefix("exec ").strip())
     assert args[args.index("--load-mode") + 1] == "mmap"
-    assert args[args.index("--lazy-mode") + 1] == "on"
+    assert args[args.index("--lazy-mode") + 1] == "off"
     assert args[args.index("-ot") + 1] == "per_layer_token_embd=CPU"
     assert args[args.index("-fa") + 1] == "on"
     assert args[args.index("--parallel") + 1] == "1"
     assert args[args.index("-b") + 1] == "4096"
     assert args[args.index("-ub") + 1] == "1024"
     assert args[args.index("--cache-ram") + 1] == "0"
+    assert args[args.index("-ctk") + 1] == "q8_0"
+    assert args[args.index("-ctv") + 1] == "q8_0"
     assert args[args.index("--spec-type") + 1] == "draft-mtp"
-    assert args[args.index("--spec-draft-n-max") + 1] == "2"
+    assert args[args.index("--spec-draft-n-max") + 1] == "3"
     assert args[args.index("--spec-draft-sampling") + 1] == "probabilistic"
     assert "--model-draft" not in args
     assert args[args.index("--mmproj") + 1].endswith("mmproj-BF16.gguf")
@@ -265,13 +274,21 @@ def test_perfis_qwen4_uncensored_aplicam_flags_tunadas_e_mtp_probabilistico(
     assert args[args.index("-b") + 1] == "4096"
     assert args[args.index("-ub") + 1] == "1024"
     assert args[args.index("--cache-ram") + 1] == "0"
+    assert args[args.index("-ctk") + 1] == "q8_0"
+    assert args[args.index("-ctv") + 1] == "q8_0"
     assert args[args.index("--spec-type") + 1] == "draft-mtp"
-    assert args[args.index("--spec-draft-n-max") + 1] == "2"
+    expected_n_max = "3" if "sc117" in profile_id else "2"
+    assert args[args.index("--spec-draft-n-max") + 1] == expected_n_max
     assert args[args.index("--spec-draft-sampling") + 1] == "probabilistic"
     if profile_id == "qwen4-35b-a3b-ad-iq2xxs":
+        assert args[args.index("--lazy-mode") + 1] == "on"
         assert "--mmproj" not in args
     else:
+        assert args[args.index("--lazy-mode") + 1] == "off"
         assert "--mmproj" in args
+    # Todos os perfis Qwen4 (AtomicChat e SC117) agora usam layout de 2 shards.
+    assert len(payload["worker"]["model_patterns"]) == 2
+    assert payload["worker"]["main_pattern"].endswith("-00001-of-00002.gguf")
 
 
 def test_perfis_nao_repetem_reasoning_nem_steps():

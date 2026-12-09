@@ -1,5 +1,5 @@
 name = "Qwen4 35B-A3B Uncensored (AD-IQ4_XS, 512K)"
-description = "Abliterado 4 bit de 21,04 GiB residentes: 512K na A100-40 com o PLE no SSD."
+description = "Abliterado 4 bit de 21,08 GiB residentes: PLE em RAM, KV q8_0 e 512K na A100-40."
 opencode_output_limit = 8192
 runtime = "llama-cpp"
 catalog_model = "qwen4-35b-a3b"
@@ -15,20 +15,25 @@ vllm_spec = "vllm"
 vllm_enforce_eager = false
 vllm_language_model_only = true
 gpu_memory_utilization = 0.92
+kv_cache_dtype = "q8_0"
 enable_auto_tool_choice = true
 tool_call_parser = "qwen3_coder"
 reasoning_parser = "qwen3"
 
-# Build b13054 (2026-12-07), o mesmo dos perfis Unsloth. Arquivo de
-# 35.430.220.064 B = 33,00 GiB; o PLE de 11,94 GiB fica no SSD e sobram
-# 21,04 GiB residentes. Top-1 88,03% / KL 0,1106 contra o BF16.
+# Build b13084 (2026-12-09): inclui PR #33682 (sparse FA decode para KV q8_0).
+# Dois shards (AtomicChat 2026-12-08): shard 1 = 22.629.933.344 B (21,08 GiB
+# residentes); shard 2 = PLE de 12.800.286.912 B (11,92 GiB) residente na RAM
+# da A100 (`lazy_mode = "off"`). Top-1 88,03% / KL 0,1106 contra o BF16.
 [worker]
-binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
-binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
 model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
-model_patterns = ["Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf"]
-main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf"
+model_patterns = [
+  "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf",
+  "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf",
+]
+main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf"
 mmproj_pattern = "mmproj-Qwen4-35B-A3B-BF16.gguf"
 llama_jinja = true
 flash_attn = true
@@ -37,7 +42,7 @@ batch_size = 4096
 ubatch_size = 1024
 cache_ram = 0
 load_mode = "mmap"
-lazy_mode = "on"
+lazy_mode = "off"
 override_tensor = ["per_layer_token_embd=CPU"]
 
 [worker.sampling]

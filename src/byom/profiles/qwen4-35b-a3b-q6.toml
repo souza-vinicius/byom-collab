@@ -1,5 +1,5 @@
 name = "Qwen4 35B-A3B (UD-Q6_K_XL, 1M)"
-description = "GGUF 6 bit de 28,36 GiB residentes: contexto nativo de 1M na A100-80."
+description = "GGUF 6 bit de 28,36 GiB residentes: PLE em RAM, KV q8_0 e 1M na A100-80."
 opencode_output_limit = 8192
 runtime = "llama-cpp"
 catalog_model = "qwen4-35b-a3b"
@@ -15,16 +15,17 @@ vllm_spec = "vllm"
 vllm_enforce_eager = false
 vllm_language_model_only = true
 gpu_memory_utilization = 0.92
+kv_cache_dtype = "q8_0"
 enable_auto_tool_choice = true
 tool_call_parser = "qwen3_coder"
 reasoning_parser = "qwen3"
 
-# Build b13054 (2026-12-07): arch `qwen4exp` e flags de engram. O shard 1 tem
-# 30.450.999.392 B = 28,36 GiB; o engram do shard 2 tem 21.760.487.616 B =
-# 20,27 GiB e fica no SSD. O KV de 1M custa 25,00 GiB (25 KiB/token).
+# Build b13084 (2026-12-09): inclui PR #33682 (sparse FA decode para KV q8_0;
+# 1M em q8_0 custa 15,63 GiB vs 25,00 GiB em f16). Shard 1 = 30.450.999.392 B
+# (28,36 GiB); shard 2 PLE = 21.760.487.616 B (20,27 GiB) residente em RAM.
 [worker]
-binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
-binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
 model_repo = "unsloth/Qwen4-35B-A3B-GGUF"
 model_patterns = [
@@ -40,7 +41,7 @@ batch_size = 4096
 ubatch_size = 1024
 cache_ram = 0
 load_mode = "mmap"
-lazy_mode = "on"
+lazy_mode = "off"
 override_tensor = ["per_layer_token_embd=CPU"]
 
 [worker.sampling]
@@ -51,5 +52,5 @@ min_p = 0.0
 
 [worker.spec]
 type = "draft-mtp"
-n_max = 2
+n_max = 3
 sampling = "probabilistic"

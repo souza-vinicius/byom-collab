@@ -1,5 +1,5 @@
 name = "Qwen4 35B-A3B (UD-IQ4_XS, 32K)"
-description = "GGUF 4 bit recomendado para 24 GB: engram de 10,73 GiB no SSD, 32K na L4."
+description = "GGUF 4 bit recomendado para 24 GB: PLE de 10,73 GiB em RAM, KV q8_0 e 32K na L4."
 opencode_output_limit = 8192
 runtime = "llama-cpp"
 catalog_model = "qwen4-35b-a3b"
@@ -15,17 +15,17 @@ vllm_spec = "vllm"
 vllm_enforce_eager = false
 vllm_language_model_only = true
 gpu_memory_utilization = 0.92
+kv_cache_dtype = "q8_0"
 enable_auto_tool_choice = true
 tool_call_parser = "qwen3_coder"
 reasoning_parser = "qwen3"
 
-# b13054 (2026-12-07) é o primeiro release com o arch `qwen4exp` (PR #33626,
-# mergeado em 2026-12-03) e com `--load-mode`/`--lazy-mode`. Asset conferido em
-# 2026-12-07: 230.490.169 B, sha256 igual ao digest da API do GitHub. O shard 2
-# é o engram; os dois shards precisam ser baixados, por isso os dois padrões.
+# Build b13084 (2026-12-09): inclui arch `qwen4exp`, PR #33682 (sparse FA decode
+# para KV q8_0) e PR #34030. Asset conferido via API do GitHub: 230.492.992 B.
+# O shard 2 (10,73 GiB PLE) fica residente na RAM de 52 GiB da L4 (`lazy_mode = "off"`).
 [worker]
-binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
-binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
 model_repo = "unsloth/Qwen4-35B-A3B-GGUF"
 model_patterns = [
@@ -41,7 +41,7 @@ batch_size = 4096
 ubatch_size = 1024
 cache_ram = 0
 load_mode = "mmap"
-lazy_mode = "on"
+lazy_mode = "off"
 override_tensor = ["per_layer_token_embd=CPU"]
 
 # Thinking (default): 1.0 / 0.95 / 20 / 0.0. O non-thinking do card usa
@@ -52,8 +52,8 @@ top_p = 0.95
 top_k = 20
 min_p = 0.0
 
-# MTP embutido no GGUF: sem arquivo -md; a página recomenda profundidade 2.
+# MTP embutido no GGUF (cabeça oficial e45bb952): n_max=3 + probabilistic medido na L4.
 [worker.spec]
 type = "draft-mtp"
-n_max = 2
+n_max = 3
 sampling = "probabilistic"
