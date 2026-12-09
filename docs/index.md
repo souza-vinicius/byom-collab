@@ -2,8 +2,8 @@
 
 Open Knowledge Format (OKF v0.2) knowledge base for `byom-collab`.
 
-- [VRAM Budget and GPU Eligibility](./catalog.md) - Weights + vision projector + runtime + dtype-aware KV (heuristic, per-architecture, or Qwen4 QSA indexer) + DSpark drafter or embedded MTP + the Qwen4 engram read from SSD + mandatory headroom, and why equality never approves
-- [Speculative Decoding in the Worker](./speculative-decoding.md) - `[worker.spec]` versus the legacy `dspark` shorthand, the types whose draft head is embedded in the main file, and how the drafter reaches the VRAM budget
+- [VRAM Budget and GPU Eligibility](./catalog.md) - Weights + vision projector + runtime + dtype-aware KV (heuristic, per-architecture, or Qwen4 QSA indexer with q8_0 K/V) + DSpark drafter or embedded MTP + the Qwen4 engram (PLE in RAM on L4/A100, SSD on T4) + mandatory headroom, and why equality never approves
+- [Speculative Decoding in the Worker](./speculative-decoding.md) - `[worker.spec]` (including `sampling = "probabilistic"` and Qwen4 MTP tuning on T4/L4) versus the legacy `dspark` shorthand, embedded draft heads, and how external drafters enter the VRAM budget
 - [Model Provider and Weight Package](./provider.md) - The two names shown per model: who develops it (catalog data with a dated source) and which repository publishes the weights byom downloads
 - [Worker Runtime, Binaries and CUDA Libraries](./worker-runtime.md) - Bootstrap steps, pinned binaries, the CUDA 12.8 decision with its SASS/PTX coverage, library resolution, and the gateway that owns readiness on the session's `vllm_port`
 - [Connection Path: Local Proxy, SSH Tunnel and Control Sockets](./connection-path.md) - Proxy to gateway over a single `colab ssh` slot, the separate control sockets of `up` and the tunnel, nonce identity and the watchdog channel

@@ -35,7 +35,7 @@ GIB = 2**30
 #: União dos valores documentados pelas páginas conferidas em 2026-11-23.
 #: Inkling: blog HF + chat_template.jinja; Qwen3.8 e Muse: páginas Unsloth.
 #: String livre (inclusive número) NÃO é aceita nesta fronteira.
-REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+REASONING_EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 DOCS_CHECKED_ON = "2026-11-23"
 
@@ -132,14 +132,21 @@ RUNTIME_RESERVE_GIB = 2.0
 KV_CACHE_GIB_PER_32K = 2.0
 MIN_KV_CACHE_GIB = 1.0
 
-#: Fator do KV por dtype. O número acima (2 GiB/32K) é f16; `fp8` ocupa metade.
-#: `vllm` respeita `--kv-cache-dtype` do perfil; `llama-cpp` usa o default do
-#: llama-server, que é f16 (docs de `--cache-type-k/-v`: default f16, consultadas
-#: em 2026-11-24) — por isso os perfis llama-cpp não declaram `kv_cache_dtype`.
-#: `int8` é o valor de 8 bits do launcher do Strata e o do `--kv int8` que a
-#: tabela de `docs/TERMINAL_LAUNCH.md` do control 0.1.70 publica (1 byte por
-#: elemento, metade do f16); `fp16` é como o engine gráfico escreve o f16.
-KV_CACHE_DTYPE_FACTORS = {"fp8": 0.5, "int8": 0.5, "fp16": 1.0, "f16": 1.0}
+#: Fator do KV por dtype. O número acima (2 GiB/32K) é f16; `fp8`/`int8` ocupam
+#: metade (1 B/elem). `q8_0` no `llama.cpp` usa blocos GGML Q8_0 de 34 B para 32
+#: elementos (1,0625 B/elem vs 2 B em f16 = fator 34/64 = 0,53125); `llama-server`
+#: recebe `-ctk q8_0 -ctv q8_0` quando o perfil declara `kv_cache_dtype = "q8_0"`
+#: (ex.: Qwen4 no build b13084+ com sparse FA decode para q8_0, PR #33682).
+KV_CACHE_DTYPE_FACTORS = {
+    "fp8": 0.5,
+    "int8": 0.5,
+    "q8_0": 34 / 64,
+    "fp16": 1.0,
+    "f16": 1.0,
+}
+
+#: dtypes de KV que o `llama-cpp` aceita declarar e emite como `-ctk`/`-ctv`.
+LLAMA_KV_DTYPES = frozenset({"f16", "q8_0"})
 
 #: dtype efetivo por runtime, usado na conta e nas mensagens.
 #: `strata`: o engine `strata-inkling` 0.1.70 não aceita `--kv int8` (o `--help`
@@ -323,10 +330,12 @@ class KvProfile:
     def cache_gib(self, max_model_len: int, dtype_factor: float = 1.0) -> float:
         """KV em GiB, arredondado PARA CIMA no centésimo.
 
-        `(2 × kv_heads × head_dim + indexer_rows × indexer_head_dim) × bytes ×
-        (full × ctx + local × min(ctx, janela))`, com o índice pago apenas nas
-        camadas de atenção completa. Arredondar para cima é deliberado: o
-        orçamento nunca pode prometer memória a menos do que o runtime aloca.
+        `(2 × kv_heads × head_dim × bytes_kv) × (full × ctx + local × min(ctx, janela))`
+        somado ao cache auxiliar do índice QSA (`indexer_rows × indexer_head_dim ×
+        bytes_nativo × full × ctx`), pois `-ctk/-ctv` no `llama.cpp` quantiza apenas
+        K e V enquanto o índice QSA permanece em f16 (medido na L4: -556 MiB em 64K
+        com `q8_0` contra ~600 MiB esperados só no K+V). Arredondar para cima garante
+        que o orçamento nunca prometa memória a menos do que o runtime aloca.
         """
         bytes_per_elem = self.bytes_per_elem * dtype_factor
         elementos = self.layers_full * max_model_len + self.layers_local * min(
@@ -334,7 +343,7 @@ class KvProfile:
         )
         bruto = (
             self.bytes_per_token(bytes_per_elem) * elementos
-            + self.indexer_bytes_per_token(bytes_per_elem)
+            + self.indexer_bytes_per_token(self.bytes_per_elem)
             * self.layers_full
             * max_model_len
         ) / GIB
@@ -376,6 +385,7 @@ class ProfileContext:
     context_served: int
     gpu_id: str
     reason: str
+    kv_cache_dtype: str | None = None
 
 
 GPUS: tuple[Gpu, ...] = (
@@ -524,7 +534,8 @@ PROVIDER_SOURCES: dict[str, str] = {
     "qwen4-35b-a3b": (
         "https://huggingface.co/Qwen/Qwen4-35B-A3B (2026-12-07) é o repo oficial da "
         "família Qwen; https://huggingface.co/Qwen declara 'the large language model "
-        "family built by Alibaba Cloud'. As variantes uncensored são GGUFs da AtomicChat"
+        "family built by Alibaba Cloud'. As variantes uncensored são GGUFs da "
+        "AtomicChat (`ad-*`) e da SC117 (`sc117-*`, Apache-2.0 sobre Unsloth Dynamic)"
     ),
     "gemma-4": (
         "https://huggingface.co/google/gemma-4-31B-it (2026-11-24): 'built by Google "
@@ -831,74 +842,128 @@ MODELS: tuple[ModelEntry, ...] = (
             Variant("iq4xs", "UD-IQ4_XS (4 bit)", 19.11, 32_768, "L4",
                     context_doc=1_048_576,
                     context_reason="19,11 GiB de pesos + 0,84 de visão + 2 de runtime + "
-                                   "0,79 de KV em 32K (25 KiB/token: 20 KiB nas 10 camadas "
-                                   "de atenção completa + 5 KiB do índice QSA) = 22,74, mais "
-                                   "1,2 de folga = 23,94 <= 24 GiB da L4; 64K (24,72) não cabe.",
+                                   "0,49 de KV q8_0 em 32K (15,625 KiB/token: K+V em q8_0 + "
+                                   "índice QSA em f16) = 22,44, mais 1,2 de folga = 23,64 "
+                                   "<= 24 GiB da L4; 64K (24,13) excede a folga.",
                     vision_gib=0.84,
                     notes=("Shard 1 de 20.516.282.464 B = 19,11 GiB; o shard 2 é o engram "
-                           "`per_layer_token_embd.weight` de 11.520.258.240 B = 10,73 GiB.",)),
+                           "`per_layer_token_embd.weight` de 11.520.258.240 B = 10,73 GiB "
+                           "(residente em RAM na L4 com `--lazy-mode off`).",)),
             Variant("q3", "UD-Q3_K_XL (3 bit)", 18.03, 65_536, "L4",
                     context_doc=1_048_576,
                     context_reason="18,03 GiB de pesos + 0,84 de visão + 2 de runtime + "
-                                   "1,57 de KV em 64K = 22,44, mais 1,2 de folga = 23,64 "
-                                   "<= 24 GiB da L4; 128K (25,20) não cabe.",
+                                   "0,98 de KV q8_0 em 64K = 21,85, mais 1,2 de folga = 23,05 "
+                                   "<= 24 GiB da L4; 128K (24,03 e OOM medido em 23.034 MiB "
+                                   "reais) não cabe com visão + MTP.",
                     vision_gib=0.84,
                     notes=("Shard 1 de 19.360.743.520 B = 18,03 GiB; engram de "
-                           "11.520.258.240 B = 10,73 GiB no shard 2.",)),
-            Variant("q4", "UD-Q4_K_XL (4 bit)", 23.02, 262_144, "A100-40",
+                           "11.520.258.240 B = 10,73 GiB no shard 2 (em RAM na L4).",)),
+            Variant("q4", "UD-Q4_K_XL (4 bit)", 23.02, 524_288, "A100-40",
                     context_doc=1_048_576,
                     context_reason="23,02 GiB de pesos + 0,84 de visão + 2 de runtime + "
-                                   "6,25 de KV em 256K = 32,11, mais 2,0 de folga = 34,11 "
-                                   "<= 40 GiB da A100-40; 512K (40,36) não cabe.",
+                                   "7,82 de KV q8_0 em 512K (b13084 PR #33682) = 33,68, mais "
+                                   "2,0 de folga = 35,68 <= 40 GiB da A100-40; em f16 512K "
+                                   "(40,36) não cabia.",
                     vision_gib=0.84,
                     notes=("Shard 1 de 24.719.106.144 B = 23,02 GiB; engram de "
-                           "11.520.258.240 B = 10,73 GiB no shard 2.",)),
+                           "11.520.258.240 B = 10,73 GiB no shard 2 (em RAM na A100).",)),
             Variant("q6", "UD-Q6_K_XL (6 bit)", 28.36, 1_048_576, "A100-80",
                     context_doc=1_048_576,
                     context_reason="28,36 GiB de pesos + 0,84 de visão + 2 de runtime + "
-                                   "25,00 de KV em 1M = 56,20, mais 4,0 de folga = 60,20 "
+                                   "15,63 de KV q8_0 em 1M = 46,83, mais 4,0 de folga = 50,83 "
                                    "<= 80 GiB da A100-80.",
                     vision_gib=0.84,
                     notes=("Shard 1 de 30.450.999.392 B = 28,36 GiB; o engram de "
-                           "21.760.487.616 B = 20,27 GiB fica no shard 2.",)),
-            Variant("ad-iq3s", "AD-IQ3_S (3 bit, uncensored)", 18.19, 65_536, "L4",
+                           "21.760.487.616 B = 20,27 GiB fica no shard 2 (em RAM na A100-80).",)),
+            Variant("ad-iq2xxs", "AD-IQ2_XXS (2 bit, uncensored)", 10.82, 32_768, "T4",
                     context_doc=1_048_576,
-                    context_reason="18,19 GiB de pesos (AD-IQ3_S, sem o engram de 10,75 GiB) "
-                                   "+ 0,84 de visão + 2 de runtime + 1,57 de KV em 64K = "
-                                   "22,60, mais 1,2 = 23,80 <= 24 GiB da L4.",
-                    vision_gib=0.84,
-                    notes=("`Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf` tem "
-                           "31.088.349.472 B = 28,95 GiB; o tensor PLE de 10,75 GiB fica "
-                           "no SSD, deixando 18,19 GiB residentes. Top-1 86,55%, KL "
-                           "0,1394 contra o BF16 (card AtomicChat, 2026-12-07).",)),
-            Variant("ad-iq4xs", "AD-IQ4_XS (4 bit, uncensored)", 21.04, 524_288, "A100-40",
+                    context_reason="10,82 GiB de pesos (AD-IQ2_XXS shard 1, sem o engram de "
+                                   "10,73 GiB e sem projetor de visão) + 2 de runtime + 0,49 de "
+                                   "KV q8_0 em 32K = 13,31, mais 1,0 de folga = 14,31 < 15 GiB "
+                                   "da T4.",
+                    vision_gib=0.0,
+                    notes=("Dois shards (AtomicChat 2026-12-08): shard 1 = 11.619.170.592 B "
+                           "(10,82 GiB residentes); shard 2 PLE Q4_0 = 11.520.258.240 B "
+                           "(10,73 GiB, mantido lazy no SSD na T4 de 12 GiB RAM). Text-only na "
+                           "T4 (mmproj na GPU estoura 15 GiB). Top-1 76,79%, KL 0,4258, "
+                           "0/20 EN.",)),
+            Variant("ad-iq3s", "AD-IQ3_S (3 bit, uncensored)", 18.22, 65_536, "L4",
                     context_doc=1_048_576,
-                    context_reason="21,04 GiB de pesos (AD-IQ4_XS, sem o engram de 11,94 GiB) "
-                                   "+ 0,84 de visão + 2 de runtime + 12,50 de KV em 512K = "
-                                   "36,38, mais 2,0 = 38,38 <= 40 GiB da A100-40; 640K "
-                                   "(41,51) não cabe.",
+                    context_reason="18,22 GiB de pesos (AD-IQ3_S shard 1, sem o engram de "
+                                   "10,73 GiB) + 0,84 de visão + 2 de runtime + 0,98 de KV q8_0 "
+                                   "em 64K = 22,04, mais 1,2 = 23,24 <= 24 GiB da L4 (21.516 MiB "
+                                   "medidos na L4 real de 23.034 MiB; 128K deu OOM em 22.502 MiB).",
                     vision_gib=0.84,
-                    notes=("Arquivo de 35.430.220.064 B = 33,00 GiB; o PLE de 11,94 GiB "
-                           "fica no SSD, deixando 21,04 GiB residentes. Top-1 88,03%, KL "
-                           "0,1106 contra o BF16.",)),
-            Variant("ad-q4km", "AD-Q4_K_M (4 bit, uncensored)", 22.78, 262_144, "A100-40",
+                    notes=("Dois shards (AtomicChat 2026-12-08): shard 1 = 19.568.091.424 B "
+                           "(18,22 GiB residentes); shard 2 PLE Q4_0 = 11.520.258.240 B "
+                           "(10,73 GiB, em RAM na L4 com `--lazy-mode off`). Top-1 86,55%, KL "
+                           "0,1394 contra o BF16.",)),
+            Variant("ad-iq4xs", "AD-IQ4_XS (4 bit, uncensored)", 21.08, 524_288, "A100-40",
                     context_doc=1_048_576,
-                    context_reason="22,78 GiB de pesos (AD-Q4_K_M, sem o engram de 13,13 GiB) "
-                                   "+ 0,84 de visão + 2 de runtime + 6,25 de KV em 256K = "
-                                   "31,87, mais 2,0 = 33,87 <= 40 GiB da A100-40.",
+                    context_reason="21,08 GiB de pesos (AD-IQ4_XS shard 1, sem o engram de "
+                                   "11,92 GiB) + 0,84 de visão + 2 de runtime + 7,82 de KV q8_0 "
+                                   "em 512K = 31,74, mais 2,0 = 33,74 <= 40 GiB da A100-40.",
                     vision_gib=0.84,
-                    notes=("Arquivo de 38.576.714.016 B = 35,93 GiB; o PLE de 13,13 GiB "
-                           "fica no SSD, deixando 22,78 GiB residentes. Top-1 88,77%, KL "
-                           "0,1048 contra o BF16.",)),
-            Variant("ad-q6k", "AD-Q6_K (6 bit, uncensored)", 30.13, 1_048_576, "A100-80",
+                    notes=("Dois shards (AtomicChat 2026-12-08): shard 1 = 22.629.933.344 B "
+                           "(21,08 GiB residentes); shard 2 PLE = 12.800.286.912 B (11,92 GiB, "
+                           "em RAM na A100). Top-1 88,03%, KL 0,1106 contra o BF16.",)),
+            Variant("ad-q4km", "AD-Q4_K_M (4 bit, uncensored)", 22.81, 524_288, "A100-40",
                     context_doc=1_048_576,
-                    context_reason="30,13 GiB de pesos (AD-Q6_K, sem o engram de 20,29 GiB) "
-                                   "+ 0,84 de visão + 2 de runtime + 25,00 de KV em 1M = "
-                                   "57,97, mais 4,0 = 61,97 <= 80 GiB da A100-80.",
+                    context_reason="22,81 GiB de pesos (AD-Q4_K_M shard 1, sem o engram de "
+                                   "13,11 GiB) + 0,84 de visão + 2 de runtime + 7,82 de KV q8_0 "
+                                   "em 512K (b13084 PR #33682) = 33,47, mais 2,0 = 35,47 <= 40 GiB "
+                                   "da A100-40.",
                     vision_gib=0.84,
-                    notes=("Dois shards (44.791.266.816 + 9.350.910.976 B = 50,42 GiB); o "
-                           "PLE de 20,29 GiB fica no shard 1 e é lido do SSD, deixando "
-                           "30,13 GiB residentes. Top-1 89,71%, KL 0,0950 contra o BF16.",)),
+                    notes=("Dois shards (AtomicChat 2026-12-08): shard 1 = 24.496.398.624 B "
+                           "(22,81 GiB residentes); shard 2 PLE = 14.080.315.584 B (13,11 GiB, "
+                           "em RAM na A100). Top-1 88,77%, KL 0,1048 contra o BF16.",)),
+            Variant("ad-q6k", "AD-Q6_K (6 bit, uncensored)", 30.16, 1_048_576, "A100-80",
+                    context_doc=1_048_576,
+                    context_reason="30,16 GiB de pesos (AD-Q6_K shard 1, sem o engram de "
+                                   "20,27 GiB) + 0,84 de visão + 2 de runtime + 15,63 de KV q8_0 "
+                                   "em 1M = 48,63, mais 4,0 = 52,63 <= 80 GiB da A100-80.",
+                    vision_gib=0.84,
+                    notes=("Dois shards (AtomicChat 2026-12-08): shard 1 = 32.381.690.144 B "
+                           "(30,16 GiB residentes); shard 2 PLE = 21.760.487.616 B (20,27 GiB, "
+                           "em RAM na A100-80). Top-1 89,71%, KL 0,0950 contra o BF16.",)),
+            Variant("sc117-q3", "UD-Q3_K_XL (3 bit, uncensored • SC117)", 18.03, 65_536, "L4",
+                    context_doc=1_048_576,
+                    context_reason="18,03 GiB de pesos (SC117 UD-Q3_K_XL, sem o engram de "
+                                   "10,73 GiB no shard 2) + 0,84 de visão + 2 de runtime + "
+                                   "0,98 de KV q8_0 em 64K = 21,85, mais 1,2 = 23,05 <= 24 GiB "
+                                   "da L4 (21.562 MiB medidos na L4 real de 23.034 MiB).",
+                    vision_gib=0.84,
+                    notes=("`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF` (Apache-2.0): transplante "
+                           "direto sobre Unsloth Dynamic v3.1 com cabeça MTP sincronizada ao "
+                           "fix oficial de 2026-12-07 (`e45bb952`). Shard 1: 19.360.743.520 B "
+                           "= 18,03 GiB; shard 2 PLE: 11.520.258.240 B = 10,73 GiB (em RAM na "
+                           "L4). Medido na L4 (b13084 + KV q8_0 + MTP n_max=3 prob): 95,0 t/s "
+                           "em 512, 82,5 em 8K, 83,5 em 42K, 70,3 em thinking (temp=1.0).",)),
+            Variant("sc117-q4", "UD-Q4_K_XL (4 bit, uncensored • SC117)", 23.02, 524_288, "A100-40",
+                    context_doc=1_048_576,
+                    context_reason="23,02 GiB de pesos (SC117 UD-Q4_K_XL, sem o engram de "
+                                   "10,73 GiB no shard 2) + 0,84 de visão + 2 de runtime + "
+                                   "7,82 de KV q8_0 em 512K (b13084 PR #33682) = 33,68, mais 2,0 "
+                                   "= 35,68 <= 40 GiB da A100-40; em A100-80 atinge 1M.",
+                    vision_gib=0.84,
+                    notes=("`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF`: shard 1 de "
+                           "24.719.106.144 B = 23,02 GiB; shard 2 PLE de 10,73 GiB (em RAM). "
+                           "Cabeça MTP oficial de 2026-12-07 (`e45bb952`): aceitação MTP "
+                           "15-20 pp maior que AtomicChat em teste pareado na L4.",)),
+            Variant(
+                "sc117-q6", "UD-Q6_K_XL (6 bit, uncensored • SC117)", 28.36, 1_048_576, "A100-80",
+                context_doc=1_048_576,
+                context_reason=(
+                    "28,36 GiB de pesos (SC117 UD-Q6_K_XL, sem o engram de "
+                    "20,27 GiB no shard 2) + 0,84 de visão + 2 de runtime + "
+                    "15,63 de KV q8_0 em 1M = 46,83, mais 4,0 = 50,83 <= 80 GiB da "
+                    "A100-80."
+                ),
+                vision_gib=0.84,
+                notes=("`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF`: shard 1 de "
+                       "30.450.999.392 B = 28,36 GiB; shard 2 PLE de 21.760.487.616 B = "
+                       "20,27 GiB (em RAM na A100-80). MTP sincronizado (`e45bb952`) + "
+                       "KLD ~0,04.",)),
         ),
         QWEN4_SOURCE,
         provider="Qwen (Alibaba Cloud)",
@@ -906,23 +971,26 @@ MODELS: tuple[ModelEntry, ...] = (
             "MoE multimodal de 35B totais/3B ativos, com 20B de n-gram embeddings "
             "(engram), 2B de MTP e contexto nativo de 1.048.576 tokens "
             "(`config.json`, 2026-12-07); Apache-2.0.",
-            "GGUF Unsloth: o shard 2 de cada quant é o engram e o `mmproj-BF16.gguf` "
-            "tem 902.822.144 B = 0,84 GiB. O engram fica em CPU/SSD com "
-            "`--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, então o "
-            "orçamento cobra só o shard 1 (pesos residentes).",
-            "MTP: todos os GGUFs Unsloth trazem a cabeça embutida; o argv usa "
-            "`--spec-type draft-mtp --spec-draft-n-max 2` (sem `-md`). Build fixada "
-            "`b13054` (2026-12-07), primeiro release com o arch `qwen4exp` do PR "
-            "#33626 e com `--load-mode`/`--lazy-mode`.",
+            "Todos os GGUFs (Unsloth, SC117 e AtomicChat desde o split de 2026-12-08) "
+            "separam o engram `per_layer_token_embd.weight` no shard 2 (10,73–20,27 GiB) "
+            "e usam `-ot per_layer_token_embd=CPU`, cobrando na VRAM apenas o shard 1. "
+            "Na T4 (12 GiB RAM) o engram fica `--lazy-mode on` no SSD; na L4 (52 GiB "
+            "RAM) e A100 (83–167 GiB RAM) usa `--lazy-mode off` residente em RAM (0 page "
+            "faults, +18,9% em thinking, 0 MiB extra de VRAM).",
+            "MTP e tuning no Colab (medido em T4 e L4 em 2026-12-08/09): build pinado "
+            "`b13084` (inclui PR #33682 sparse FA decode para `-ctk q8_0 -ctv q8_0`: "
+            "+20,2% em 42K sobre b13054+q8_0, -744 MiB pico de VRAM na L4 e 512K na "
+            "A100-40). `--spec-type draft-mtp --spec-draft-sampling probabilistic` com "
+            "`n_max=3` em SC117/Unsloth (MTP oficial `e45bb952`, medido 95,0/82,5/83,5 "
+            "t/s na L4) e `n_max=2` em AtomicChat AD (71,6/66,5/67,3 t/s na L4), mais "
+            "`-fa on`, `--parallel 1`, `-b 4096 -ub 1024` (+10–22% prefill) e `--cache-ram 0`.",
             "Sampling de thinking (default): 1.0/0.95/20/0.0; non-thinking: "
             "0.7/0.80/20/0.0 + `presence_penalty` 1.5. `reasoning_effort` default "
             "`high`; níveis xhigh/high/low/off (`enable_thinking=false` = off).",
-            "Variantes `ad-*`: GGUFs abliterados da AtomicChat sobre o mesmo base "
-            "Apache-2.0; o engram vem no mesmo arquivo e o orçamento cobra só os "
-            "tensores não-PLE (soma do header GGUF, 2026-12-07). Os perfis AD não "
-            "ligam MTP porque o card não documenta a cabeça.",
-            "Visão: `mmproj-BF16.gguf`; o MLX 4-bit é text-only e não tem perfil "
-            "(o byom roda em CUDA).",
+            "Variantes uncensored: `ad-*` (AtomicChat, 2 shards) e `sc117-*` (SC117 sobre "
+            "Unsloth Dynamic v3.1, cabeça MTP oficial `e45bb952` e KLD ~0,04 — "
+            "+24–33% mais rápido em decode na L4 real que AD-IQ3_S com mesma VRAM).",
+            "Visão: `mmproj-BF16.gguf` (0,84 GiB) em L4/A100; `ad-iq2xxs` na T4 é text-only.",
         ),
         sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
         reasoning_effort="high",
@@ -1402,38 +1470,68 @@ PROFILE_CONTEXTS: tuple[ProfileContext, ...] = (
                    "drafter separado na conta) + 0,59 de visão + 2 de runtime + 4,00 de KV "
                    "em 64K = 12,39, mais 1,0 de folga = 13,39 <= 15 GiB da T4."),
     ProfileContext("qwen4-35b-a3b-iq4xs", "qwen4-35b-a3b", "iq4xs", 1_048_576, 32_768, "L4",
-                   "19,11 GiB de pesos + 0,84 de visão + 2 de runtime + 0,79 de KV em 32K "
-                   "(25 KiB/token: 20 KiB de atenção + 5 KiB do índice QSA) = 22,74, mais "
-                   "1,2 de folga = 23,94 <= 24 GiB da L4; 64K não cabe."),
+                   "19,11 GiB de pesos + 0,84 de visão + 2 de runtime + 0,49 de KV q8_0 em "
+                   "32K = 22,44, mais 1,2 de folga = 23,64 <= 24 GiB da L4; 64K excede a folga.",
+                   kv_cache_dtype="q8_0"),
     ProfileContext("qwen4-35b-a3b-q3", "qwen4-35b-a3b", "q3", 1_048_576, 65_536, "L4",
-                   "18,03 GiB de pesos + 0,84 de visão + 2 de runtime + 1,57 de KV em 64K "
-                   "= 22,44, mais 1,2 de folga = 23,64 <= 24 GiB da L4; 128K não cabe."),
-    ProfileContext("qwen4-35b-a3b-q4", "qwen4-35b-a3b", "q4", 1_048_576, 262_144, "A100-40",
-                   "23,02 GiB de pesos + 0,84 de visão + 2 de runtime + 6,25 de KV em "
-                   "256K = 32,11, mais 2,0 de folga = 34,11 <= 40 GiB da A100-40; 512K "
-                   "não cabe."),
+                   "18,03 GiB de pesos + 0,84 de visão + 2 de runtime + 0,98 de KV q8_0 em "
+                   "64K = 21,85, mais 1,2 de folga = 23,05 <= 24 GiB da L4; 128K não cabe.",
+                   kv_cache_dtype="q8_0"),
+    ProfileContext("qwen4-35b-a3b-q4", "qwen4-35b-a3b", "q4", 1_048_576, 524_288, "A100-40",
+                   "23,02 GiB de pesos + 0,84 de visão + 2 de runtime + 7,82 de KV q8_0 em "
+                   "512K (b13084 PR #33682) = 33,68, mais 2,0 de folga = 35,68 <= 40 GiB da "
+                   "A100-40.",
+                   kv_cache_dtype="q8_0"),
     ProfileContext("qwen4-35b-a3b-q6", "qwen4-35b-a3b", "q6", 1_048_576, 1_048_576, "A100-80",
-                   "28,36 GiB de pesos + 0,84 de visão + 2 de runtime + 25,00 de KV em 1M "
-                   "= 56,20, mais 4,0 de folga = 60,20 <= 80 GiB da A100-80."),
+                   "28,36 GiB de pesos + 0,84 de visão + 2 de runtime + 15,63 de KV q8_0 em "
+                   "1M = 46,83, mais 4,0 de folga = 50,83 <= 80 GiB da A100-80.",
+                   kv_cache_dtype="q8_0"),
+    ProfileContext("qwen4-35b-a3b-ad-iq2xxs", "qwen4-35b-a3b", "ad-iq2xxs", 1_048_576, 32_768,
+                   "T4",
+                   "10,82 GiB de pesos (AD-IQ2_XXS shard 1, sem o engram de 10,73 GiB e sem "
+                   "visão) + 2 de runtime + 0,49 de KV q8_0 em 32K = 13,31, mais 1,0 = 14,31 "
+                   "< 15 GiB da T4.",
+                   kv_cache_dtype="q8_0"),
     ProfileContext("qwen4-35b-a3b-ad-iq3s", "qwen4-35b-a3b", "ad-iq3s", 1_048_576, 65_536, "L4",
-                   "18,19 GiB de pesos (AD-IQ3_S, sem o engram de 10,75 GiB) + 0,84 de "
-                   "visão + 2 de runtime + 1,57 de KV em 64K = 22,60, mais 1,2 = 23,80 "
-                   "<= 24 GiB da L4."),
+                   "18,22 GiB de pesos (AD-IQ3_S shard 1, sem o engram de 10,73 GiB) + 0,84 "
+                   "de visão + 2 de runtime + 0,98 de KV q8_0 em 64K = 22,04, mais 1,2 = "
+                   "23,24 <= 24 GiB da L4.",
+                   kv_cache_dtype="q8_0"),
     ProfileContext("qwen4-35b-a3b-ad-iq4xs", "qwen4-35b-a3b", "ad-iq4xs", 1_048_576,
                    524_288, "A100-40",
-                   "21,04 GiB de pesos (AD-IQ4_XS, sem o engram de 11,94 GiB) + 0,84 de "
-                   "visão + 2 de runtime + 12,50 de KV em 512K = 36,38, mais 2,0 = 38,38 "
-                   "<= 40 GiB da A100-40; 640K não cabe."),
-    ProfileContext("qwen4-35b-a3b-ad-q4km", "qwen4-35b-a3b", "ad-q4km", 1_048_576, 262_144,
+                   "21,08 GiB de pesos (AD-IQ4_XS shard 1, sem o engram de 11,92 GiB) + 0,84 "
+                   "de visão + 2 de runtime + 7,82 de KV q8_0 em 512K = 31,74, mais 2,0 = "
+                   "33,74 <= 40 GiB da A100-40.",
+                   kv_cache_dtype="q8_0"),
+    ProfileContext("qwen4-35b-a3b-ad-q4km", "qwen4-35b-a3b", "ad-q4km", 1_048_576, 524_288,
                    "A100-40",
-                   "22,78 GiB de pesos (AD-Q4_K_M, sem o engram de 13,13 GiB) + 0,84 de "
-                   "visão + 2 de runtime + 6,25 de KV em 256K = 31,87, mais 2,0 = 33,87 "
-                   "<= 40 GiB da A100-40."),
+                   "22,81 GiB de pesos (AD-Q4_K_M shard 1, sem o engram de 13,11 GiB) + 0,84 "
+                   "de visão + 2 de runtime + 7,82 de KV q8_0 em 512K (b13084 PR #33682) = "
+                   "33,47, mais 2,0 = 35,47 <= 40 GiB da A100-40.",
+                   kv_cache_dtype="q8_0"),
     ProfileContext("qwen4-35b-a3b-ad-q6k", "qwen4-35b-a3b", "ad-q6k", 1_048_576, 1_048_576,
                    "A100-80",
-                   "30,13 GiB de pesos (AD-Q6_K, sem o engram de 20,29 GiB) + 0,84 de "
-                   "visão + 2 de runtime + 25,00 de KV em 1M = 57,97, mais 4,0 = 61,97 "
-                   "<= 80 GiB da A100-80."),
+                   "30,16 GiB de pesos (AD-Q6_K shard 1, sem o engram de 20,27 GiB) + 0,84 de "
+                   "visão + 2 de runtime + 15,63 de KV q8_0 em 1M = 48,63, mais 4,0 = 52,63 "
+                   "<= 80 GiB da A100-80.",
+                   kv_cache_dtype="q8_0"),
+    ProfileContext("qwen4-35b-a3b-sc117-q3", "qwen4-35b-a3b", "sc117-q3", 1_048_576, 65_536, "L4",
+                   "18,03 GiB de pesos (SC117 UD-Q3_K_XL, sem o engram de 10,73 GiB) + 0,84 "
+                   "de visão + 2 de runtime + 0,98 de KV q8_0 em 64K = 21,85, mais 1,2 = "
+                   "23,05 <= 24 GiB da L4.",
+                   kv_cache_dtype="q8_0"),
+    ProfileContext("qwen4-35b-a3b-sc117-q4", "qwen4-35b-a3b", "sc117-q4", 1_048_576, 524_288,
+                   "A100-40",
+                   "23,02 GiB de pesos (SC117 UD-Q4_K_XL, sem o engram de 10,73 GiB) + 0,84 "
+                   "de visão + 2 de runtime + 7,82 de KV q8_0 em 512K (b13084 PR #33682) = "
+                   "33,68, mais 2,0 = 35,68 <= 40 GiB da A100-40; em A100-80 atinge 1M.",
+                   kv_cache_dtype="q8_0"),
+    ProfileContext("qwen4-35b-a3b-sc117-q6", "qwen4-35b-a3b", "sc117-q6", 1_048_576, 1_048_576,
+                   "A100-80",
+                   "28,36 GiB de pesos (SC117 UD-Q6_K_XL, sem o engram de 20,27 GiB) + 0,84 "
+                   "de visão + 2 de runtime + 15,63 de KV q8_0 em 1M = 46,83, mais 4,0 = "
+                   "50,83 <= 80 GiB da A100-80.",
+                   kv_cache_dtype="q8_0"),
 
 )
 
@@ -1444,13 +1542,26 @@ ProfileRef = tuple[str, str, str, int]
 
 
 def format_gpus(
-    profile_refs: tuple[ProfileRef, ...] = (), *, numbered: bool = False
+    profile_refs: tuple[ProfileRef, ...] = (),
+    *,
+    numbered: bool = False,
+    drafter_gibs: dict[str, float] | None = None,
+    kv_cache_dtypes: dict[str, str | None] | None = None,
 ) -> str:
     lines = ["GPU | VRAM (GiB) | bf16 | VRAM aproximada | Perfis que cabem", ""]
+    drafters = drafter_gibs or {}
+    dtypes = kv_cache_dtypes or {}
     for index, gpu in enumerate(GPUS, 1):
         fits = []
         for profile_id, model_id, variant_id, max_len in profile_refs:
-            result = check_fit(model_id, variant_id, gpu.id, max_len)
+            result = check_fit(
+                model_id,
+                variant_id,
+                gpu.id,
+                max_len,
+                kv_cache_dtype=dtypes.get(profile_id),
+                drafter_gib=drafters.get(profile_id, 0.0),
+            )
             if result.fits:
                 fits.append(profile_id)
         aprox = "sim" if gpu.vram_approximate else "nao"
@@ -1598,15 +1709,18 @@ def variant_by_id(model_id: str, variant_id: str) -> Variant:
 def effective_kv_dtype(runtime: str, declared: str | None) -> str:
     """dtype que o runtime realmente usa para o KV.
 
-    `llama-cpp` ignora `kv_cache_dtype` (o llama-server não recebe
-    `--cache-type-k/-v`, logo fica no default f16); `vllm` recebe
-    `--kv-cache-dtype` e `strata` recebe `--kv`, ambos com o valor do perfil.
-    Sem valor declarado, cada um cai no próprio default
-    (`KV_CACHE_RUNTIME_DEFAULT`).
+    `llama-cpp` só usa `q8_0` ou `f16` (o default `"fp8"` de `Config` pertence
+    ao vLLM e aqui cai no default `f16`); `vllm` recebe `--kv-cache-dtype` e
+    `strata` recebe `--kv`, ambos com o valor do perfil. Sem valor declarado,
+    cada um cai no próprio default (`KV_CACHE_RUNTIME_DEFAULT`).
     """
+    candidate = (declared or "").strip().lower()
+    if runtime == "llama-cpp":
+        if candidate in LLAMA_KV_DTYPES:
+            return candidate
+        return KV_CACHE_RUNTIME_DEFAULT["llama-cpp"]
     if runtime not in ("vllm", "strata"):
         return KV_CACHE_RUNTIME_DEFAULT.get(runtime, "f16")
-    candidate = (declared or "").strip().lower()
     if candidate in KV_CACHE_DTYPE_FACTORS:
         return candidate
     # Sem valor declarado, o argv do worker usa o default do runtime.
@@ -1623,8 +1737,9 @@ def kv_cache_gib(
     """KV em GiB para `max_model_len`, no dtype que o runtime usa de fato.
 
     Sem `runtime` explícito a conta assume **f16** (o mais conservador): um
-    chamador que esqueça o argumento não subestima VRAM. Só `vllm` e `strata`
-    podem descer para 8 bits, e apenas quando o perfil declara `kv_cache_dtype`.
+    chamador que esqueça o argumento não subestima VRAM. `vllm` e `strata` usam
+    8 bits (`fp8`) por padrão; `llama-cpp` só desce para `q8_0` quando o perfil
+    declara `kv_cache_dtype = "q8_0"`.
 
     Com `model.kv_shape` a conta segue a arquitetura (`KvProfile.cache_gib`):
     só as camadas de atenção completa crescem com o contexto. Sem `kv_shape`,
@@ -2230,9 +2345,20 @@ def validate_catalog() -> None:
             # Invariante do orçamento: a GPU mínima declarada precisa comportar a
             # variante no MENOR contexto servido por algum perfil, com a folga
             # exigida (o contexto de referência pode exigir uma GPU maior).
-            menor_ctx = min(served_contexts_for(model.id, variant.id))
+            matching = [
+                item
+                for item in PROFILE_CONTEXTS
+                if item.model_id == model.id and item.variant_id == variant.id
+            ]
+            if matching:
+                smallest = min(matching, key=lambda item: item.context_served)
+                menor_ctx = smallest.context_served
+                menor_kv = smallest.kv_cache_dtype
+            else:
+                menor_ctx = variant.context
+                menor_kv = None
             if variant.available and not check_fit(
-                model.id, variant.id, variant.min_gpu, menor_ctx
+                model.id, variant.id, variant.min_gpu, menor_ctx, kv_cache_dtype=menor_kv
             ).fits:
                 raise ValueError(
                     f"Variante não cabe na GPU mínima: {model.id}:{variant.id}"
@@ -2256,7 +2382,11 @@ def validate_catalog() -> None:
             raise ValueError(f"Redução de contexto do perfil sem motivo: {item.profile_id}")
         # Nenhum perfil pode declarar uma GPU em que não cabe sob a regra de folga.
         if not check_fit(
-            item.model_id, item.variant_id, item.gpu_id, item.context_served
+            item.model_id,
+            item.variant_id,
+            item.gpu_id,
+            item.context_served,
+            kv_cache_dtype=item.kv_cache_dtype,
         ).fits:
             raise ValueError(f"Perfil não cabe na GPU declarada: {item.profile_id}")
 

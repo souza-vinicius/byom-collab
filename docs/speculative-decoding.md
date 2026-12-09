@@ -4,7 +4,7 @@ title: Speculative Decoding in the Worker
 description: How [worker.spec] and the legacy dspark shorthand become llama-server flags, which spec types embed the draft head in the main file, and how the VRAM budget charges the drafter file.
 tags: [spec, mtp, dspark, dflash, llama-cpp, drafter, vram]
 status: stable
-generated: { by: hermes/deepseek-v4.1-flash, at: 2026-11-26T22:30:00Z }
+generated: { by: antigravity/opus, at: 2026-12-09T03:30:00Z }
 sources:
   - id: worker-build
     resource: /worker/build_vllm_command.py
@@ -33,6 +33,9 @@ sources:
   - id: pr-32218
     resource: https://github.com/ggml-org/llama.cpp/pull/32218
     title: Inkling 2 DSpark support, mergeado em 2026-11-24 e incluído na v1.1.0
+  - id: b13084
+    resource: https://github.com/ggml-org/llama.cpp/releases/tag/b13084
+    title: Release oficial b13084 com --spec-draft-sampling e sparse FA q8_0 KV (2026-12-09)
 ---
 
 # Speculative Decoding in the Worker
@@ -53,10 +56,11 @@ drafting or need a second model it does not have.
 
 ```toml
 [worker.spec]
-type = "draft-mtp"     # obrigatório; sem ele o load do perfil falha
-n_min = 0              # --spec-draft-n-min
-n_max = 3              # --spec-draft-n-max
-p_min = 0.1            # --spec-draft-p-min
+type = "draft-mtp"          # obrigatório; sem ele o load do perfil falha
+n_min = 0                   # --spec-draft-n-min
+n_max = 3                   # --spec-draft-n-max
+p_min = 0.1                 # --spec-draft-p-min
+sampling = "probabilistic"  # --spec-draft-sampling (greedy | probabilistic)
 # drafter_pattern = "arquivo.gguf"   # só quando o rascunho é um SEGUNDO arquivo
 ```
 
@@ -68,7 +72,7 @@ p_min = 0.1            # --spec-draft-p-min
 
 | Forma | Arquivo principal | Flags |
 | :--- | :--- | :--- |
-| Cabeça embutida (`draft-mtp`) | `-m ...-mtp.gguf` | `--spec-type`, `--spec-draft-n-min/-n-max/-p-min` |
+| Cabeça embutida (`draft-mtp`) | `-m ...-mtp.gguf` | `--spec-type`, `--spec-draft-n-min/-n-max/-p-min/-sampling` |
 | Rascunho separado (`draft-dspark`, `draft-dflash`, `draft-eagle3`, `draft-simple`) | `-m modelo.gguf` | as mesmas + `--model-draft <arquivo>` e `--n-gpu-layers-draft 99` |
 
 O MTP do Bonsai é o primeiro caso: "Load an MTP file instead of the plain one,
@@ -87,8 +91,9 @@ constante própria, porque a função não estima tamanho.
 
 `config._validate_spec` recusa, antes de alocar GPU ou baixar pesos: tabela
 vazia, `type` ausente ou vazio, chave desconhecida, `n_min`/`n_max` não
-inteiros ou negativos, `n_min > n_max`, `p_min` fora de 0..1, runtime diferente
-de `llama-cpp`, e tipo sem cabeça embutida sem `drafter_pattern`.
+inteiros ou negativos, `n_min > n_max`, `p_min` fora de 0..1, `sampling` fora
+de `{"greedy", "probabilistic"}`, runtime diferente de `llama-cpp`, e tipo sem
+cabeça embutida sem `drafter_pattern`.
 
 ## Flag names come from the binary
 
@@ -126,3 +131,21 @@ build `prism-b12128-d7b2896`. A tabela por device do publicador cobre H200,
 H100, RTX 5090, RTX 4090, M4 Pro e Core Ultra — **não** cobre T4, então o ganho
 no Colab não é conhecido. Esse perfil não usa `--model-draft`: a cabeça vem no
 próprio arquivo `-mtp.gguf`, carregado como `-m`.
+
+Todos os 12 perfis **Qwen4 35B-A3B** (Unsloth, AtomicChat e SC117) usam
+`type = "draft-mtp"` com `sampling = "probabilistic"` sobre o build **b13084**
+(medições no Colab em 2026-12-08/09, N=5):
+
+- **Por que `probabilistic`**: em `temp = 1.0` (modo de raciocínio padrão do
+  Qwen4), `greedy` regrediu a T4 de `35,5` para `31,5 t/s` (`acc = 0,41`);
+  `probabilistic` elevou a aceitação para `0,56` e recuperou `36,0 t/s` (máx.
+  `39,8 t/s`), sem perda em greedy (`temp = 0.0`).
+- **Profundidade `n_max` por geração dos pesos MTP**:
+  - **SC117 e Unsloth** (cabeça MTP sincronizada `e45bb952`, aceitação 73–82%):
+    `n_max = 3` venceu `n_max = 2` na L4 (`95,0 / 82,5 / 83,5 t/s` em 512 / 8K
+    / 42K tokens contra `88,3 / 80,5 / 79,6 t/s`, pico `+65,2%` curto e
+    `+56,1%` em 42K sobre o baseline L0 sem MTP).
+  - **AtomicChat `AD-*`** (aceitação ~61% na cabeça MTP): `n_max = 2` venceu
+    tanto `n_max = 1` quanto `n_max = 3` (`71,8 / 66,6 / 68,2 t/s` na L4 contra
+    `64,0 / 61,7 / 63,5 t/s` com `n_max = 3`), e na T4 (`n_max = 2`) atingiu
+    `50,6 / 47,2 / 47,2 t/s` (`+33,2%` curto sobre `38,0 t/s`).

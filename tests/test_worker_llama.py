@@ -109,6 +109,87 @@ def test_flags_do_engram_ausentes_quando_o_perfil_nao_declara(build_module):
     assert "--load-mode" not in argv
     assert "--lazy-mode" not in argv
     assert "-ot" not in argv
+    assert "-ctk" not in argv
+    assert "-ctv" not in argv
+
+
+def test_kv_cache_dtype_q8_0_emite_ctk_e_ctv(build_module):
+    cfg = _cfg()
+    cfg["kv_cache_dtype"] = "q8_0"
+    argv = build_module.build_llama_args(cfg)
+
+    assert _valor(argv, "-ctk") == "q8_0"
+    assert _valor(argv, "-ctv") == "q8_0"
+
+
+@pytest.mark.parametrize("kv", [None, "", "f16", "fp8"])
+def test_kv_cache_dtype_f16_ou_fp8_vllm_nao_emite_ctk(build_module, kv):
+    cfg = _cfg()
+    if kv is not None:
+        cfg["kv_cache_dtype"] = kv
+    argv = build_module.build_llama_args(cfg)
+
+    assert "-ctk" not in argv
+    assert "-ctv" not in argv
+    assert "--parallel" not in argv
+    assert "-b" not in argv
+    assert "-ub" not in argv
+    assert "--cache-ram" not in argv
+
+
+def test_flags_de_tuning_llama_parallel_batch_ubatch_cache_ram_e_spec_sampling(build_module):
+    argv = build_module.build_llama_args(
+        _cfg(
+            flash_attn=True,
+            parallel=1,
+            batch_size=4096,
+            ubatch_size=1024,
+            cache_ram=0,
+            spec={"type": "draft-mtp", "n_max": 2, "sampling": "probabilistic"},
+        )
+    )
+
+    assert _valor(argv, "-fa") == "on"
+    assert _valor(argv, "--parallel") == "1"
+    assert _valor(argv, "-b") == "4096"
+    assert _valor(argv, "-ub") == "1024"
+    assert _valor(argv, "--cache-ram") == "0"
+    assert _valor(argv, "--spec-type") == "draft-mtp"
+    assert _valor(argv, "--spec-draft-n-max") == "2"
+    assert _valor(argv, "--spec-draft-sampling") == "probabilistic"
+
+
+@pytest.mark.parametrize(
+    ("worker", "trecho"),
+    [
+        ({"parallel": 0}, "parallel"),
+        ({"parallel": True}, "parallel"),
+        ({"batch_size": 0}, "batch_size"),
+        ({"ubatch_size": -1}, "ubatch_size"),
+        ({"batch_size": 512, "ubatch_size": 1024}, "ubatch_size"),
+        ({"cache_ram": -2}, "cache_ram"),
+        ({"cache_ram": False}, "cache_ram"),
+    ],
+)
+def test_flags_de_tuning_invalidas_falham_na_validacao(worker, trecho):
+    with pytest.raises(ValueError, match=trecho):
+        config._validate_llama_load_flags("teste.toml", worker)
+
+
+def test_spec_sampling_invalido_falha_no_load():
+    with pytest.raises(ValueError, match="sampling"):
+        config._validate_spec(
+            "teste.toml",
+            {"type": "draft-mtp", "n_max": 2, "sampling": "beam"},
+            "llama-cpp",
+            {},
+        )
+
+
+def test_run_runtime_sh_exporta_cuda_cache_maxsize():
+    texto = (WORKER_DIR / "run_runtime.sh").read_text(encoding="utf-8")
+    assert "CUDA_CACHE_MAXSIZE" in texto
+    assert "2147483648" in texto
 
 
 # ---------------------------------------------------------------------------

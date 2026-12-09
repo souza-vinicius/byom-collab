@@ -1,0 +1,57 @@
+name = "Qwen4 35B-A3B Uncensored (SC117 UD-Q3_K_XL, 64K)"
+description = "Abliterado SC117 (Unsloth Dynamic v3.1, MTP 2026-12-07, KLD 0,04): PLE em RAM, KV q8_0, 64K na L4."
+opencode_output_limit = 8192
+runtime = "llama-cpp"
+catalog_model = "qwen4-35b-a3b"
+catalog_variant = "sc117-q3"
+
+[config]
+model = "qwen4-35b-a3b"
+served_model_name = "qwen4-35b-a3b-uncensored"
+max_model_len = 65536
+gpu = "L4"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+kv_cache_dtype = "q8_0"
+enable_auto_tool_choice = true
+tool_call_parser = "qwen3_coder"
+reasoning_parser = "qwen3"
+
+# Build b13084 (2026-12-09): inclui PR #33682 (sparse FA decode para KV q8_0).
+# SC117/Qwen4-35B-A3B-abliterated-UD-GGUF (Apache-2.0): shard 1 = 19.360.743.520 B
+# (18,03 GiB), shard 2 PLE = 11.520.258.240 B (10,73 GiB) residente em RAM na L4.
+# Cabeça MTP sincronizada (`e45bb952`): medido 95,0/82,5/83,5 t/s na L4 com n_max=3.
+[worker]
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
+binary_dir = "llama.cpp"
+model_repo = "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF"
+model_patterns = [
+  "UD-Q3_K_XL/*-00001-of-00002.gguf",
+  "UD-Q3_K_XL/*-00002-of-00002.gguf",
+]
+main_pattern = "UD-Q3_K_XL/*-00001-of-00002.gguf"
+mmproj_pattern = "mmproj-BF16.gguf"
+llama_jinja = true
+flash_attn = true
+parallel = 1
+batch_size = 4096
+ubatch_size = 1024
+cache_ram = 0
+load_mode = "mmap"
+lazy_mode = "off"
+override_tensor = ["per_layer_token_embd=CPU"]
+
+[worker.sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+
+[worker.spec]
+type = "draft-mtp"
+n_max = 3
+sampling = "probabilistic"

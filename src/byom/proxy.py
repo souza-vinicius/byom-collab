@@ -52,9 +52,11 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 PROXY_TIMEOUT = httpx.Timeout(connect=5.0, read=None, write=30.0, pool=5.0)
 
 #: Deadline do primeiro byte de uma resposta em STREAM. Cobre a VM pausada pelo
-#: Colab: o `send` espera os headers e, sem prazo, o request penduraria para
-#: sempre. Em SSE o primeiro byte chega no começo da geração, então 60 s bastam.
-FIRST_BYTE_DEADLINE_S = 60.0
+#: Colab sem abortar prefills longos: em Qwen4 35B-A3B na T4, um prompt de 32K
+#: leva ~44-55 s até o primeiro token SSE e 64K passa de 100 s. 300 s dá margem
+#: para contextos longos enquanto o `/health` a cada 5 s continua detectando VM
+#: morta e `max_job_min` no worker continua limitando o trabalho total.
+FIRST_BYTE_DEADLINE_S = 300.0
 
 #: Deadline do primeiro byte de uma resposta NON-STREAM. Aqui os headers só
 #: chegam no fim: o gateway faz `await post(...)` e devolve `JSONResponse`

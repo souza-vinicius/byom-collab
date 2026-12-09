@@ -46,10 +46,14 @@ PROFILE_IDS = {
     "qwen4-35b-a3b-q3",
     "qwen4-35b-a3b-q4",
     "qwen4-35b-a3b-q6",
+    "qwen4-35b-a3b-ad-iq2xxs",
     "qwen4-35b-a3b-ad-iq3s",
     "qwen4-35b-a3b-ad-iq4xs",
     "qwen4-35b-a3b-ad-q4km",
     "qwen4-35b-a3b-ad-q6k",
+    "qwen4-35b-a3b-sc117-q3",
+    "qwen4-35b-a3b-sc117-q4",
+    "qwen4-35b-a3b-sc117-q6",
     "qwen-image-2.1-omni-uncensored-q4km",
     "qwen-image-2.1-omni-uncensored-q8",
 }
@@ -150,13 +154,20 @@ def test_worker_payload_and_command_use_profile_values(tmp_path: Path):
     assert "--tool-call-parser" in args
 
 
-def test_perfis_llama_cpp_nao_declaram_kv_cache_dtype():
-    """O llama-server não recebe --cache-type-k/-v: o KV é f16 e o campo confunde."""
+def test_perfis_llama_cpp_so_declaram_kv_cache_dtype_suportado():
+    """llama-cpp usa f16 por padrão ou q8_0 explícito (`-ctk/-ctv`)."""
     for profile in config.available_profiles():
         if profile.runtime == "llama-cpp":
-            assert "kv_cache_dtype" not in profile.settings, profile.id
+            if "kv_cache_dtype" in profile.settings:
+                assert profile.settings["kv_cache_dtype"] in config.LLAMA_KV_DTYPES, profile.id
         elif profile.runtime == "vllm":
             assert profile.settings.get("kv_cache_dtype") == "fp8", profile.id
+        ctx_entry = catalog.profile_context(profile.id)
+        assert catalog.effective_kv_dtype(
+            profile.runtime, ctx_entry.kv_cache_dtype
+        ) == catalog.effective_kv_dtype(
+            profile.runtime, profile.settings.get("kv_cache_dtype")
+        ), profile.id
 
 
 @pytest.mark.parametrize(
@@ -185,11 +196,16 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
-    assert payload["max_model_len"] == 262_144
+    assert payload["max_model_len"] == 524_288
+    assert payload["kv_cache_dtype"] == "q8_0"
     assert payload["worker"]["load_mode"] == "mmap"
-    assert payload["worker"]["lazy_mode"] == "on"
+    assert payload["worker"]["lazy_mode"] == "off"
     assert payload["worker"]["override_tensor"] == ["per_layer_token_embd=CPU"]
-    assert payload["worker"]["spec"] == {"type": "draft-mtp", "n_max": 2}
+    assert payload["worker"]["spec"] == {
+        "type": "draft-mtp",
+        "n_max": 3,
+        "sampling": "probabilistic",
+    }
     assert payload["worker"]["mmproj_pattern"] == "mmproj-BF16.gguf"
 
     session_file = tmp_path / "session.json"
@@ -203,12 +219,76 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
     )
     args = shlex.split(result.stdout.removeprefix("exec ").strip())
     assert args[args.index("--load-mode") + 1] == "mmap"
-    assert args[args.index("--lazy-mode") + 1] == "on"
+    assert args[args.index("--lazy-mode") + 1] == "off"
     assert args[args.index("-ot") + 1] == "per_layer_token_embd=CPU"
+    assert args[args.index("-fa") + 1] == "on"
+    assert args[args.index("--parallel") + 1] == "1"
+    assert args[args.index("-b") + 1] == "4096"
+    assert args[args.index("-ub") + 1] == "1024"
+    assert args[args.index("--cache-ram") + 1] == "0"
+    assert args[args.index("-ctk") + 1] == "q8_0"
+    assert args[args.index("-ctv") + 1] == "q8_0"
     assert args[args.index("--spec-type") + 1] == "draft-mtp"
-    assert args[args.index("--spec-draft-n-max") + 1] == "2"
+    assert args[args.index("--spec-draft-n-max") + 1] == "3"
+    assert args[args.index("--spec-draft-sampling") + 1] == "probabilistic"
     assert "--model-draft" not in args
     assert args[args.index("--mmproj") + 1].endswith("mmproj-BF16.gguf")
+
+
+@pytest.mark.parametrize(
+    "profile_id",
+    [
+        "qwen4-35b-a3b-ad-iq2xxs",
+        "qwen4-35b-a3b-ad-iq3s",
+        "qwen4-35b-a3b-ad-iq4xs",
+        "qwen4-35b-a3b-ad-q4km",
+        "qwen4-35b-a3b-ad-q6k",
+        "qwen4-35b-a3b-sc117-q3",
+        "qwen4-35b-a3b-sc117-q4",
+        "qwen4-35b-a3b-sc117-q6",
+    ],
+)
+def test_perfis_qwen4_uncensored_aplicam_flags_tunadas_e_mtp_probabilistico(
+    tmp_path: Path, profile_id: str
+):
+    cfg = config.Config()
+    config.apply_profile(cfg, profile_id)
+    tar_path = tmp_path / "worker.tar.gz"
+    state = config.State(session="s", endpoint="", nonce="test", created_at="now")
+    cli._build_worker_tar(cfg, state, tar_path)
+
+    with tarfile.open(tar_path, "r:gz") as archive:
+        payload = json.load(archive.extractfile("session.json"))
+    session_file = tmp_path / "session.json"
+    session_file.write_text(json.dumps(payload), encoding="utf-8")
+    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    result = subprocess.run(
+        [sys.executable, str(command_script), str(session_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    args = shlex.split(result.stdout.removeprefix("exec ").strip())
+    assert args[args.index("-fa") + 1] == "on"
+    assert args[args.index("--parallel") + 1] == "1"
+    assert args[args.index("-b") + 1] == "4096"
+    assert args[args.index("-ub") + 1] == "1024"
+    assert args[args.index("--cache-ram") + 1] == "0"
+    assert args[args.index("-ctk") + 1] == "q8_0"
+    assert args[args.index("-ctv") + 1] == "q8_0"
+    assert args[args.index("--spec-type") + 1] == "draft-mtp"
+    expected_n_max = "3" if "sc117" in profile_id else "2"
+    assert args[args.index("--spec-draft-n-max") + 1] == expected_n_max
+    assert args[args.index("--spec-draft-sampling") + 1] == "probabilistic"
+    if profile_id == "qwen4-35b-a3b-ad-iq2xxs":
+        assert args[args.index("--lazy-mode") + 1] == "on"
+        assert "--mmproj" not in args
+    else:
+        assert args[args.index("--lazy-mode") + 1] == "off"
+        assert "--mmproj" in args
+    # Todos os perfis Qwen4 (AtomicChat e SC117) agora usam layout de 2 shards.
+    assert len(payload["worker"]["model_patterns"]) == 2
+    assert payload["worker"]["main_pattern"].endswith("-00001-of-00002.gguf")
 
 
 def test_perfis_nao_repetem_reasoning_nem_steps():
@@ -484,6 +564,13 @@ def test_perfis_de_imagem_e_llama_cpp_continuam_proibidos_de_declarar_kv(tmp_pat
 
     assert "kv_cache_dtype" in str(excinfo.value)
     assert "f16" in str(excinfo.value)
+
+
+def test_apply_profile_reseta_kv_cache_dtype_ao_trocar_de_perfil():
+    cfg = config.Config()
+    cfg.kv_cache_dtype = "q8_0"
+    config.apply_profile(cfg, "gemma-4-12b-q4-gguf")
+    assert cfg.kv_cache_dtype == "f16"
 
 
 # ---------------------------------------------------------------------------

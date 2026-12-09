@@ -134,6 +134,20 @@ def build_llama_args(cfg: dict) -> list[str]:
         # `-fa on` é a forma dos docs do publicador e a que o binário aceita:
         # `-fa, --flash-attn [on|off|auto]` no `--help` da build fixada.
         args.extend(["-fa", "on"])
+    if worker.get("parallel") is not None:
+        args.extend(["--parallel", str(worker["parallel"])])
+    if worker.get("batch_size") is not None:
+        args.extend(["-b", str(worker["batch_size"])])
+    if worker.get("ubatch_size") is not None:
+        args.extend(["-ub", str(worker["ubatch_size"])])
+    if worker.get("cache_ram") is not None:
+        args.extend(["--cache-ram", str(worker["cache_ram"])])
+    # KV cache quantizado no llama-server (`-ctk`/`-ctv`): só emitido quando o
+    # perfil declara explicitamente `q8_0` (ex.: Qwen4 com b13084+, PR #33682).
+    # O default `"fp8"` de `Config` pertence ao vLLM e é ignorado aqui (fica f16).
+    kv = str(cfg.get("kv_cache_dtype") or "").strip().lower()
+    if kv == "q8_0":
+        args.extend(["-ctk", "q8_0", "-ctv", "q8_0"])
     mmproj = worker.get("mmproj_pattern")
     if mmproj:
         args.extend(["--mmproj", _resolved("mmproj", str(mmproj))])
@@ -162,6 +176,7 @@ def build_llama_args(cfg: dict) -> list[str]:
             ("n_min", "--spec-draft-n-min"),
             ("n_max", "--spec-draft-n-max"),
             ("p_min", "--spec-draft-p-min"),
+            ("sampling", "--spec-draft-sampling"),
         ):
             if key in spec:
                 args.extend([flag, str(spec[key])])

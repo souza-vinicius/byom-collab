@@ -379,10 +379,14 @@ ROTULOS_VARIANTES: dict[tuple[str, str], str] = {
     ("qwen4-35b-a3b", "q3"): "UD-Q3_K_XL • 3 bits",
     ("qwen4-35b-a3b", "q4"): "UD-Q4_K_XL • 4 bits",
     ("qwen4-35b-a3b", "q6"): "UD-Q6_K_XL • 6 bits",
+    ("qwen4-35b-a3b", "ad-iq2xxs"): "AD-IQ2_XXS • 2 bits",
     ("qwen4-35b-a3b", "ad-iq3s"): "AD-IQ3_S • 3 bits",
     ("qwen4-35b-a3b", "ad-iq4xs"): "AD-IQ4_XS • 4 bits",
     ("qwen4-35b-a3b", "ad-q4km"): "AD-Q4_K_M • 4 bits",
     ("qwen4-35b-a3b", "ad-q6k"): "AD-Q6_K • 6 bits",
+    ("qwen4-35b-a3b", "sc117-q3"): "SC117 UD-Q3 • 3 bits",
+    ("qwen4-35b-a3b", "sc117-q4"): "SC117 UD-Q4 • 4 bits",
+    ("qwen4-35b-a3b", "sc117-q6"): "SC117 UD-Q6 • 6 bits",
 }
 
 NOMES_RUNTIMES: dict[str, str] = {
@@ -394,6 +398,7 @@ NOMES_RUNTIMES: dict[str, str] = {
 }
 
 ESFORCO_RACIOCINIO_PT: dict[str, str] = {
+    "off": "desativado",
     "none": "desativado",
     "minimal": "mínimo",
     "low": "baixo",

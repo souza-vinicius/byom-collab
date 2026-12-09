@@ -1,5 +1,5 @@
 name = "Qwen4 35B-A3B Uncensored (AD-IQ3_S, 64K)"
-description = "Abliterado 3 bit da AtomicChat: engram de 10,75 GiB no SSD, 64K na L4."
+description = "Abliterado 3 bit da AtomicChat: PLE em RAM (52 GiB), KV q8_0 e MTP na L4."
 opencode_output_limit = 8192
 runtime = "llama-cpp"
 catalog_model = "qwen4-35b-a3b"
@@ -15,24 +15,34 @@ vllm_spec = "vllm"
 vllm_enforce_eager = false
 vllm_language_model_only = true
 gpu_memory_utilization = 0.92
+kv_cache_dtype = "q8_0"
 enable_auto_tool_choice = true
 tool_call_parser = "qwen3_coder"
 reasoning_parser = "qwen3"
 
-# A AtomicChat publica o mesmo arch `qwen4exp`, então o build b13054 serve.
-# O arquivo único tem 31.088.349.472 B = 28,95 GiB; o tensor PLE de 10,75 GiB
-# é lido do SSD e sobram 18,19 GiB residentes. Top-1 86,55% / KL 0,1394.
+# Build b13084 (2026-12-09): inclui PR #33682 (sparse FA decode para KV q8_0).
+# Dois shards (AtomicChat 2026-12-08): shard 1 = 19.568.091.424 B (18,22 GiB
+# residentes); shard 2 = PLE Q4_0 de 11.520.258.240 B (10,73 GiB) mantido em
+# RAM (`lazy_mode = "off"`) nos 52 GiB da L4 (+19% em thinking, 0 page faults).
 [worker]
-binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
-binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
+binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
+binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
 model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
-model_patterns = ["Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf"]
-main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf"
+model_patterns = [
+  "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
+  "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf",
+]
+main_pattern = "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf"
 mmproj_pattern = "mmproj-Qwen4-35B-A3B-BF16.gguf"
 llama_jinja = true
+flash_attn = true
+parallel = 1
+batch_size = 4096
+ubatch_size = 1024
+cache_ram = 0
 load_mode = "mmap"
-lazy_mode = "on"
+lazy_mode = "off"
 override_tensor = ["per_layer_token_embd=CPU"]
 
 # Thinking default do Qwen4. O card não publica receita de non-thinking.
@@ -41,3 +51,10 @@ temperature = 1.0
 top_p = 0.95
 top_k = 20
 min_p = 0.0
+
+# Cabeça MTP (`blk.40.nextn.*`, nextn_kv=1) verificada no header GGUF (2026-12-08).
+# `sampling = "probabilistic"` evita a queda de aceitação em temp=1.0 do modo greedy.
+[worker.spec]
+type = "draft-mtp"
+n_max = 2
+sampling = "probabilistic"

@@ -345,7 +345,13 @@ def gpus() -> None:
         for profile in config.available_profiles()
         if profile.catalog_model
     )
-    _say(catalog.format_gpus(refs))
+    _say(
+        catalog.format_gpus(
+            refs,
+            drafter_gibs=config.drafter_gib_by_profile(),
+            kv_cache_dtypes=config.kv_cache_dtype_by_profile(),
+        )
+    )
 
 
 @app.command(

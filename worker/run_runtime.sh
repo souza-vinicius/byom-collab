@@ -18,5 +18,12 @@ for cuda_lib in /usr/local/lib/python3*/dist-packages/nvidia/*/lib; do
   fi
 done
 
+# Os ativos `cuda-12.8` do llama.cpp trazem apenas PTX (sem SASS) para T4
+# (sm_75) e A100 (sm_80). Um modelo Qwen4 + MTP já grava ~190 MiB em
+# ~/.nv/ComputeCache, próximo ao teto padrão de 256 MiB do driver — estourar
+# esse cache expulsa kernels e causa travamentos de 2-3 min por recompilação
+# JIT no meio da sessão. 2 GiB elimina o despejo sem custo extra de VRAM.
+export CUDA_CACHE_MAXSIZE="${CUDA_CACHE_MAXSIZE:-2147483648}"
+
 echo $$ > "$BYOM_DIR/vllm.pid"
 exec bash "$BYOM_DIR/runtime.cmd"
