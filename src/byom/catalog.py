@@ -132,14 +132,21 @@ RUNTIME_RESERVE_GIB = 2.0
 KV_CACHE_GIB_PER_32K = 2.0
 MIN_KV_CACHE_GIB = 1.0
 
-#: Fator do KV por dtype. O número acima (2 GiB/32K) é f16; `fp8` ocupa metade.
-#: `vllm` respeita `--kv-cache-dtype` do perfil; `llama-cpp` usa o default do
-#: llama-server, que é f16 (docs de `--cache-type-k/-v`: default f16, consultadas
-#: em 2026-11-24) — por isso os perfis llama-cpp não declaram `kv_cache_dtype`.
-#: `int8` é o valor de 8 bits do launcher do Strata e o do `--kv int8` que a
-#: tabela de `docs/TERMINAL_LAUNCH.md` do control 0.1.70 publica (1 byte por
-#: elemento, metade do f16); `fp16` é como o engine gráfico escreve o f16.
-KV_CACHE_DTYPE_FACTORS = {"fp8": 0.5, "int8": 0.5, "fp16": 1.0, "f16": 1.0}
+#: Fator do KV por dtype. O número acima (2 GiB/32K) é f16; `fp8`/`int8` ocupam
+#: metade (1 B/elem). `q8_0` no `llama.cpp` usa blocos GGML Q8_0 de 34 B para 32
+#: elementos (1,0625 B/elem vs 2 B em f16 = fator 34/64 = 0,53125); `llama-server`
+#: recebe `-ctk q8_0 -ctv q8_0` quando o perfil declara `kv_cache_dtype = "q8_0"`
+#: (ex.: Qwen4 no build b13084+ com sparse FA decode para q8_0, PR #33682).
+KV_CACHE_DTYPE_FACTORS = {
+    "fp8": 0.5,
+    "int8": 0.5,
+    "q8_0": 34 / 64,
+    "fp16": 1.0,
+    "f16": 1.0,
+}
+
+#: dtypes de KV que o `llama-cpp` aceita declarar e emite como `-ctk`/`-ctv`.
+LLAMA_KV_DTYPES = frozenset({"f16", "q8_0"})
 
 #: dtype efetivo por runtime, usado na conta e nas mensagens.
 #: `strata`: o engine `strata-inkling` 0.1.70 não aceita `--kv int8` (o `--help`
@@ -323,10 +330,12 @@ class KvProfile:
     def cache_gib(self, max_model_len: int, dtype_factor: float = 1.0) -> float:
         """KV em GiB, arredondado PARA CIMA no centésimo.
 
-        `(2 × kv_heads × head_dim + indexer_rows × indexer_head_dim) × bytes ×
-        (full × ctx + local × min(ctx, janela))`, com o índice pago apenas nas
-        camadas de atenção completa. Arredondar para cima é deliberado: o
-        orçamento nunca pode prometer memória a menos do que o runtime aloca.
+        `(2 × kv_heads × head_dim × bytes_kv) × (full × ctx + local × min(ctx, janela))`
+        somado ao cache auxiliar do índice QSA (`indexer_rows × indexer_head_dim ×
+        bytes_nativo × full × ctx`), pois `-ctk/-ctv` no `llama.cpp` quantiza apenas
+        K e V enquanto o índice QSA permanece em f16 (medido na L4: -556 MiB em 64K
+        com `q8_0` contra ~600 MiB esperados só no K+V). Arredondar para cima garante
+        que o orçamento nunca prometa memória a menos do que o runtime aloca.
         """
         bytes_per_elem = self.bytes_per_elem * dtype_factor
         elementos = self.layers_full * max_model_len + self.layers_local * min(
@@ -334,7 +343,7 @@ class KvProfile:
         )
         bruto = (
             self.bytes_per_token(bytes_per_elem) * elementos
-            + self.indexer_bytes_per_token(bytes_per_elem)
+            + self.indexer_bytes_per_token(self.bytes_per_elem)
             * self.layers_full
             * max_model_len
         ) / GIB
@@ -1670,15 +1679,18 @@ def variant_by_id(model_id: str, variant_id: str) -> Variant:
 def effective_kv_dtype(runtime: str, declared: str | None) -> str:
     """dtype que o runtime realmente usa para o KV.
 
-    `llama-cpp` ignora `kv_cache_dtype` (o llama-server não recebe
-    `--cache-type-k/-v`, logo fica no default f16); `vllm` recebe
-    `--kv-cache-dtype` e `strata` recebe `--kv`, ambos com o valor do perfil.
-    Sem valor declarado, cada um cai no próprio default
-    (`KV_CACHE_RUNTIME_DEFAULT`).
+    `llama-cpp` só usa `q8_0` ou `f16` (o default `"fp8"` de `Config` pertence
+    ao vLLM e aqui cai no default `f16`); `vllm` recebe `--kv-cache-dtype` e
+    `strata` recebe `--kv`, ambos com o valor do perfil. Sem valor declarado,
+    cada um cai no próprio default (`KV_CACHE_RUNTIME_DEFAULT`).
     """
+    candidate = (declared or "").strip().lower()
+    if runtime == "llama-cpp":
+        if candidate in LLAMA_KV_DTYPES:
+            return candidate
+        return KV_CACHE_RUNTIME_DEFAULT["llama-cpp"]
     if runtime not in ("vllm", "strata"):
         return KV_CACHE_RUNTIME_DEFAULT.get(runtime, "f16")
-    candidate = (declared or "").strip().lower()
     if candidate in KV_CACHE_DTYPE_FACTORS:
         return candidate
     # Sem valor declarado, o argv do worker usa o default do runtime.

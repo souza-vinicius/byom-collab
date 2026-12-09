@@ -154,11 +154,12 @@ def test_worker_payload_and_command_use_profile_values(tmp_path: Path):
     assert "--tool-call-parser" in args
 
 
-def test_perfis_llama_cpp_nao_declaram_kv_cache_dtype():
-    """O llama-server não recebe --cache-type-k/-v: o KV é f16 e o campo confunde."""
+def test_perfis_llama_cpp_so_declaram_kv_cache_dtype_suportado():
+    """llama-cpp usa f16 por padrão ou q8_0 explícito (`-ctk/-ctv`)."""
     for profile in config.available_profiles():
         if profile.runtime == "llama-cpp":
-            assert "kv_cache_dtype" not in profile.settings, profile.id
+            if "kv_cache_dtype" in profile.settings:
+                assert profile.settings["kv_cache_dtype"] in config.LLAMA_KV_DTYPES, profile.id
         elif profile.runtime == "vllm":
             assert profile.settings.get("kv_cache_dtype") == "fp8", profile.id
 
@@ -546,6 +547,13 @@ def test_perfis_de_imagem_e_llama_cpp_continuam_proibidos_de_declarar_kv(tmp_pat
 
     assert "kv_cache_dtype" in str(excinfo.value)
     assert "f16" in str(excinfo.value)
+
+
+def test_apply_profile_reseta_kv_cache_dtype_ao_trocar_de_perfil():
+    cfg = config.Config()
+    cfg.kv_cache_dtype = "q8_0"
+    config.apply_profile(cfg, "gemma-4-12b-q4-gguf")
+    assert cfg.kv_cache_dtype == "f16"
 
 
 # ---------------------------------------------------------------------------

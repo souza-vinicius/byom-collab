@@ -109,6 +109,28 @@ def test_flags_do_engram_ausentes_quando_o_perfil_nao_declara(build_module):
     assert "--load-mode" not in argv
     assert "--lazy-mode" not in argv
     assert "-ot" not in argv
+    assert "-ctk" not in argv
+    assert "-ctv" not in argv
+
+
+def test_kv_cache_dtype_q8_0_emite_ctk_e_ctv(build_module):
+    cfg = _cfg()
+    cfg["kv_cache_dtype"] = "q8_0"
+    argv = build_module.build_llama_args(cfg)
+
+    assert _valor(argv, "-ctk") == "q8_0"
+    assert _valor(argv, "-ctv") == "q8_0"
+
+
+@pytest.mark.parametrize("kv", [None, "", "f16", "fp8"])
+def test_kv_cache_dtype_f16_ou_fp8_vllm_nao_emite_ctk(build_module, kv):
+    cfg = _cfg()
+    if kv is not None:
+        cfg["kv_cache_dtype"] = kv
+    argv = build_module.build_llama_args(cfg)
+
+    assert "-ctk" not in argv
+    assert "-ctv" not in argv
     assert "--parallel" not in argv
     assert "-b" not in argv
     assert "-ub" not in argv

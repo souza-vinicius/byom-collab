@@ -381,6 +381,9 @@ STRATA_FORBIDDEN_WORKER: dict[str, str] = {
 #: prometer uma conta que o catálogo não faz.
 STRATA_KV_DTYPES = frozenset({"fp8", "fp16"})
 
+#: dtypes de KV que o runtime `llama-cpp` aceita declarar (`-ctk`/`-ctv`).
+LLAMA_KV_DTYPES = frozenset({"f16", "q8_0"})
+
 #: Chaves aceitas em `[worker.spec]`. `drafter_pattern` dentro da spec é o
 #: arquivo separado (`-md`); fora dela, no `[worker]`, continua valendo para o
 #: `dspark` legado.
@@ -582,12 +585,20 @@ def _validate_spec(
 def _validate_kv_cache_dtype(name: str, runtime: str, declared: object) -> None:
     """Recusa `kv_cache_dtype` onde o runtime não o usa ou não o aceita.
 
-    O campo só faz sentido onde o argv do worker realmente recebe o dtype: vLLM
-    (`--kv-cache-dtype`) e Strata (`--kv`). llama-server e sd-server não recebem
-    nada — declarar ali fazia o orçamento cobrar metade do KV que o runtime não
-    usa (foi um bug real nos perfis llama-cpp).
+    O campo só faz sentido onde o argv do worker realmente recebe o dtype:
+    vLLM (`--kv-cache-dtype`), Strata (`--kv`) e llama-cpp (`-ctk`/`-ctv` com
+    `f16` ou `q8_0`). Declarar um valor não suportado (como `fp8` no llama-cpp)
+    ou em runtimes sem KV (`image`/`tts`) é recusado no load do perfil.
     """
     if runtime == "vllm":
+        return
+    if runtime == "llama-cpp":
+        if not isinstance(declared, str) or declared.strip().lower() not in LLAMA_KV_DTYPES:
+            aceitos = ", ".join(sorted(LLAMA_KV_DTYPES))
+            raise ValueError(
+                f"{name} declares kv_cache_dtype {declared!r}, but runtime 'llama-cpp' only "
+                f"accepts {aceitos} (passed as -ctk/-ctv; f16 is the default)"
+            )
         return
     if runtime == "strata":
         if not isinstance(declared, str) or declared.strip().lower() not in STRATA_KV_DTYPES:
@@ -599,14 +610,9 @@ def _validate_kv_cache_dtype(name: str, runtime: str, declared: object) -> None:
                 "k8v8/k8v4/q4_0 have no VRAM factor here"
             )
         return
-    detalhe = (
-        "has no KV cache at all"
-        if runtime in ("image", "tts")
-        else "always uses the f16 KV cache"
-    )
     raise ValueError(
-        f"{name} declares kv_cache_dtype, but runtime {runtime!r} {detalhe}; "
-        "remove the field or use runtime 'vllm'/'strata'"
+        f"{name} declares kv_cache_dtype, but runtime {runtime!r} has no KV cache at all; "
+        "remove the field or use runtime 'vllm'/'strata'/'llama-cpp'"
     )
 
 
@@ -857,6 +863,12 @@ def apply_profile(cfg: Config, profile_id: str) -> Profile:
     # por requisição (chat_template_kwargs.reasoning_effort no gateway).
     if "reasoning_effort" not in profile.settings and profile.catalog_model:
         cfg.reasoning_effort = catalog.model_by_id(profile.catalog_model).reasoning_effort
+    # Evita vazar `kv_cache_dtype = "q8_0"` de um perfil Qwen4 para outro perfil
+    # `llama-cpp` (que omite a chave esperando f16) ou para `vllm`/`strata`.
+    if "kv_cache_dtype" not in profile.settings:
+        cfg.kv_cache_dtype = catalog.effective_kv_dtype(profile.runtime, None) or DEFAULTS[
+            "kv_cache_dtype"
+        ]
     return profile
 
 

@@ -425,8 +425,16 @@ def test_qwen4_kv_e_orcamento():
     assert shape.cache_gib(262_144) == 6.25
     assert shape.cache_gib(524_288) == 12.5
     assert shape.cache_gib(1_048_576) == 25.0
-
     model = catalog.model_by_id("qwen4-35b-a3b")
+    # Com `q8_0` (`-ctk q8_0 -ctv q8_0`), apenas K+V quantizam (fator 34/64) e o
+    # índice QSA permanece em f16 (5 KiB/token), coerente com a medição real na L4.
+    assert catalog.kv_cache_gib(32_768, model, runtime="llama-cpp", kv_cache_dtype="q8_0") == 0.49
+    assert catalog.kv_cache_gib(65_536, model, runtime="llama-cpp", kv_cache_dtype="q8_0") == 0.98
+    assert catalog.kv_cache_gib(262_144, model, runtime="llama-cpp", kv_cache_dtype="q8_0") == 3.91
+    assert catalog.kv_cache_gib(524_288, model, runtime="llama-cpp", kv_cache_dtype="q8_0") == 7.82
+    assert (
+        catalog.kv_cache_gib(1_048_576, model, runtime="llama-cpp", kv_cache_dtype="q8_0") == 15.63
+    )
     assert model.reasoning_effort == "high"
     assert model.sampling == {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
     assert len(model.variants) == 12
