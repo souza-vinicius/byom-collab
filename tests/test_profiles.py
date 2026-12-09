@@ -342,7 +342,7 @@ def test_payload_da_sessao_propagas_propriedades_do_modelo(
 
 def test_perfis_atomicchat_reaproveitam_build_e_baixam_do_repo_certo():
     perfis = {profile.id: profile for profile in config.available_profiles()}
-    irmao = perfis["inkling-2-mini-q4-gguf"].worker
+    irmao = perfis["inkling-2-mini-iq2-gguf"].worker
     assert irmao is not None
     esperado = {
         "inkling-2-mini-ad-q6k": ("Inkling-2-Mini-AD-Q6_K.gguf", "A100", False, 131_072),
