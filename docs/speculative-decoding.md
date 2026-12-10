@@ -124,6 +124,15 @@ de velocidade foi medido no Colab: o perfil é válido por construção (argv,
 pin e orçamento), e a primeira execução real ainda vai dizer quanto o decode
 acelera na A100-40.
 
+Medição posterior (L4 real, 2026-12-09, N=5, pesos UD-Q4_K_XL e KV f16 do
+`inkling-2-mini-q4-gguf` no build `b13084`): `draft-dspark` com `n_max = 3`,
+`p_min = 0` e `sampling = "probabilistic"` caiu de 39,06 para **22,47 t/s** em
+512 tokens e de 33,95 para 22,55 t/s em 8K, com aceitação de 0,40–0,49 em
+`temperature = 1`. O drafter do DSpark não tem cabeça de confiança: o
+`b13084` recusa `p_min > 0` com "DSpark draft has no confidence head". Por
+isso o perfil recomendado na L4 **não** liga DSpark; o ganho veio só do build
+(ver [Benchmark de decode](/benchmark.md)).
+
 `ternary-bonsai-25-27b-ptq1-mtp` (ternary Bonsai 2.5 27B, 64K na T4) declara
 `type = "draft-mtp"` com `n_min = 0`, `n_max = 3`, `p_min = 0.1`, valores do
 preset `presets/llama.cpp/mtp-cuda.json` do repositório do modelo, medidos no

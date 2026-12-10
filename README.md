@@ -305,9 +305,13 @@ exatamente a união documentada por essas páginas: `none`, `minimal`, `low`,
 Números como `0.9` são aceitos pelo template do Inkling, mas são rejeitados
 propositalmente na nossa fronteira: nenhuma string livre ou número é aceita.
 
-Notas dos perfis: Inkling 2 Mini usa o build mainline `b12611` do llama.cpp com
-os GGUFs de `Mainline_Support` (a extensão `.gguf_file` do repositório é
-renomeada para `.gguf` no download). Builds mainline anteriores perdem os scales
+Notas dos perfis: Inkling 2 Mini usa os GGUFs de `Mainline_Support` (a extensão
+`.gguf_file` do repositório é renomeada para `.gguf` no download). O perfil
+recomendado na L4, `inkling-2-mini-q4-gguf`, fixa o build **b13084**: medido na
+L4 real (N=5, mesmos pesos e KV f16) ele decodifica 39,06 t/s em 512 tokens
+contra 24,05 t/s do `b12611` (+62%), com a bateria de qualidade 5/5 (ver
+[Benchmark de decode](docs/benchmark.md)). Os demais perfis Inkling continuam
+no `b12611`, que não foi remedido neles. Builds mainline anteriores perdem os scales
 NVFP4 por especialista na segunda e terceira passadas em loop e produzem saída
 incorreta. Os perfis `inkling-2-mini-ad-*` usam o **mesmo** `b12611` porque os
 arquivos `AD-*` da AtomicChat já estão no layout merged do PR #32694 e o
