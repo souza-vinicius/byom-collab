@@ -35,5 +35,6 @@ engine_dir = "strata-engine"
 # revisão 5623ceb); 13,36 + 2 de runtime + 0,29 de KV em 32K não cabem nos 15 GiB
 # utilizáveis da T4, então a GPU mínima é L4.
 model_repo = "strata-engine/Inkling-2-Mini-Strata"
+model_revision = "5623ceb47d7a01db827460ce1c23e7818a75661b"
 pack_pattern = "Inkling-2-Mini-SQ-15.strata"
 sums_pattern = "SHA256SUMS.txt"

@@ -24,6 +24,7 @@ binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12649/lla
 binary_sha256 = "110c23ca68ff1967806e248bcc3a726368ad74d261470ad165a0edcec339d0fa"
 binary_dir = "llama.cpp"
 model_repo = "unsloth/Muse-Glimmer-30B-GGUF"
+model_revision = "faa5b025c584459c13febfa5c59883516710ae39"
 model_patterns = ["*UD-Q4_K_XL*", "*mmproj*"]
 main_pattern = "*UD-Q4_K_XL*"
 mmproj_pattern = "*mmproj*"

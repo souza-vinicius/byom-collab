@@ -19,15 +19,20 @@ enable_auto_tool_choice = true
 tool_call_parser = "qwen3_coder"
 reasoning_parser = "qwen3"
 
-# Build b13054 (2026-12-07). Arquivo de 38.576.714.016 B = 35,93 GiB; o PLE de
-# 13,13 GiB fica no SSD e sobram 22,78 GiB residentes. Top-1 88,77% / KL 0,1048.
+# Build b13054 (2026-12-07). Dois shards (2026-12-08): 24.496.398.624 +
+# 14.080.315.584 B = 35,93 GiB; o PLE de 13,13 GiB fica no shard 2 e sobram
+# 22,78 GiB residentes. Top-1 88,77% / KL 0,1048.
 [worker]
 binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13054/llama-b13054-bin-ubuntu-cuda-12.8-x64.tar.gz"
 binary_sha256 = "fbdf1093517d2927b5c1352aafaf57ea04aa37c79ecd71a98eac02fd4cdddbfe"
 binary_dir = "llama.cpp"
 model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
-model_patterns = ["Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"]
-main_pattern = "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"
+model_revision = "95e7771c7eddf10c46201b6f425bf03d353b175c"
+model_patterns = [
+  "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+  "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+]
+main_pattern = "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf"
 mmproj_pattern = "mmproj-Qwen4-35B-A3B-BF16.gguf"
 llama_jinja = true
 load_mode = "mmap"

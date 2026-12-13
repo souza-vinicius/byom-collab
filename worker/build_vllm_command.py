@@ -50,6 +50,11 @@ def build_args(cfg: dict) -> list[str]:
         cfg["served_model_name"],
         "--max-model-len",
         str(cfg["max_model_len"]),
+    ]
+    revision = (cfg.get("worker") or {}).get("model_revision")
+    if revision:
+        args.extend(["--revision", str(revision)])
+    args += [
         "--kv-cache-dtype",
         cfg.get("kv_cache_dtype", "fp8"),
         "--gpu-memory-utilization",
@@ -363,6 +368,9 @@ def build_tts_args(cfg: dict) -> list[str]:
         "--served-model-name",
         cfg["served_model_name"],
     ]
+    revision = worker.get("model_revision")
+    if revision:
+        args.extend(["--revision", str(revision)])
     if worker.get("trust_remote_code", True):
         args.append("--trust-remote-code")
     return args

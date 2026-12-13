@@ -484,11 +484,93 @@ def test_match_file_resolve_o_quant_publicado_e_recusa_o_inexistente(prepare_mod
         prepare_module.match_file(paths, "*Q4_K_M*")
 
 
+@pytest.mark.parametrize(
+    "profile_id",
+    [
+        "qwen4-35b-a3b-iq4xs",
+        "qwen4-35b-a3b-q3",
+        "qwen4-35b-a3b-q4",
+        "qwen4-35b-a3b-q6",
+        "qwen4-35b-a3b-ad-iq3s",
+        "qwen4-35b-a3b-ad-iq4xs",
+        "qwen4-35b-a3b-ad-q4km",
+        "qwen4-35b-a3b-ad-q6k",
+    ],
+)
+def test_padroes_dos_perfis_qwen4_existem_na_fixture(prepare_module, profile_id):
+    """Repo mutável: todo nome fixado no perfil precisa existir na árvore do HF.
+
+    A AtomicChat trocou arquivos únicos por shards em 2026-12-08; sem esta
+    checagem, `prepare_runtime.match_file` só falhava depois de alocar a GPU.
+    """
+    profile = config.load_profile(profile_id)
+    worker = profile.worker or {}
+    repo = worker["model_repo"]
+    patterns = [worker["main_pattern"], worker["mmproj_pattern"]]
+    patterns.extend(worker.get("model_patterns", []))
+    for pattern in patterns:
+        assert prepare_module.match_file(HF_FILES[repo], pattern), (profile_id, pattern)
+
+    main = worker["main_pattern"]
+    if main.endswith("-00001-of-00002.gguf"):
+        assert main.replace("-00001-of-00002.gguf", "-00002-of-00002.gguf") in patterns
+
+
 def test_match_file_tolera_o_caminho_do_repo_com_pasta(prepare_module):
     paths = HF_FILES["unsloth/Inkling-2-Mini-GGUF"]
     assert prepare_module.match_file(
         paths, "Mainline_Support/Inkling-2-Mini-UD-IQ2_XXS.gguf_file"
     ).startswith("Mainline_Support/")
+
+
+def test_revisao_do_perfil_resolve_principal_e_auxiliares(prepare_module):
+    revision = "a" * 40
+    auxiliar = "b" * 40
+    worker = {
+        "model_repo": "org/principal",
+        "model_revision": revision,
+        "model_revisions": {"org/auxiliar": auxiliar},
+    }
+    assert prepare_module._revision_for(worker, "org/principal") == revision
+    assert prepare_module._revision_for(worker, "org/auxiliar") == auxiliar
+    assert prepare_module._revision_for(worker, "org/outro") == "main"
+
+    image = {
+        "image_roles": {
+            "diffusion": "org/diffusion::a.gguf",
+            "vae": "org/vae::vae.safetensors",
+        },
+        "model_revision": revision,
+        "model_revisions": {"org/vae": auxiliar},
+    }
+    assert prepare_module._revision_for(image, "org/diffusion") == revision
+    assert prepare_module._revision_for(image, "org/vae") == auxiliar
+
+
+def test_hf_entries_formata_a_revisao_no_url(prepare_module, monkeypatch):
+    captured = {}
+
+    class Resposta:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps([{"type": "file", "path": "modelo.gguf"}]).encode()
+
+    def fake_urlopen(url, timeout):
+        captured["url"] = url.full_url if hasattr(url, "full_url") else str(url)
+        return Resposta()
+
+    monkeypatch.setattr(prepare_module.urllib.request, "urlopen", fake_urlopen)
+    revision = "a" * 40
+
+    assert prepare_module.hf_entries("org/repo", revision) == [
+        {"path": "modelo.gguf", "size": 0, "sha256": ""}
+    ]
+    assert f"/tree/{revision}?" in captured["url"]
 
 
 def test_perfil_q4km_aponta_para_arquivos_que_existem_no_hf(prepare_module):

@@ -27,6 +27,7 @@ binary_url = "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b
 binary_sha256 = "d800a807295e73742d4dff7d3aa3a3438d6147882c9b609ef8bacba333bead01"
 binary_dir = "llama.cpp"
 model_repo = "prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
+model_revision = "28a7093cc25bc151cc2b284c5570f12ce343fdcf"
 model_patterns = ["Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf", "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"]
 main_pattern = "Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
 mmproj_pattern = "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"

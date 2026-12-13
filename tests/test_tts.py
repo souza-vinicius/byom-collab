@@ -106,7 +106,11 @@ def test_build_tts_args_monta_o_serve_do_vllm_omni(build_module, tmp_path):
         "model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
         "vllm_port": 8000,
         "served_model_name": "qwen3-tts-0.6b",
-        "worker": {"deploy_config": "qwen3_tts.yaml", "trust_remote_code": True},
+        "worker": {
+            "deploy_config": "qwen3_tts.yaml",
+            "trust_remote_code": True,
+            "model_revision": "85e237c12c027371202489a0ec509ded67b5e4b5",
+        },
     }
 
     assert build_module.build_command(cfg) == [
@@ -122,6 +126,8 @@ def test_build_tts_args_monta_o_serve_do_vllm_omni(build_module, tmp_path):
         "8000",
         "--served-model-name",
         "qwen3-tts-0.6b",
+        "--revision",
+        "85e237c12c027371202489a0ec509ded67b5e4b5",
         "--trust-remote-code",
     ]
 

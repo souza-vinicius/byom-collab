@@ -28,6 +28,7 @@ binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12800/lla
 binary_sha256 = "088bc70b93c4f973de0b1e6e493603ed71f03b89f08e0c256f8f2290d587892d"
 binary_dir = "llama.cpp"
 model_repo = "AtomicChat/Inkling-2-Mini-GGUF"
+model_revision = "412917a4dbf42232b5366e00e5913926e63f2973"
 model_patterns = ["Inkling-2-Mini-AD-Q6_K.gguf", "mmproj-Inkling-2-Mini-F16.gguf", "dspark-Inkling-2-Mini-Q8_0.gguf"]
 main_pattern = "Inkling-2-Mini-AD-Q6_K.gguf"
 mmproj_pattern = "mmproj-Inkling-2-Mini-F16.gguf"

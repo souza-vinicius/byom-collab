@@ -27,6 +27,8 @@ REPOS = (
     "unsloth/Muse-Glimmer-30B-GGUF",
     "unsloth/gemma-4-26B-A4B-it-GGUF",
     "unsloth/gemma-4-31B-it-GGUF",
+    "unsloth/Qwen4-35B-A3B-GGUF",
+    "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
 )
 
 

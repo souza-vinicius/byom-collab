@@ -36,5 +36,6 @@ engine_dir = "strata-engine"
 # `Inkling-2-Mini-SQ-10.strata` = 10.471.526.400 B = 9,75 GiB (tree do HF,
 # revisão 5623ceb). O sha256 vem do `SHA256SUMS.txt` do próprio repo.
 model_repo = "strata-engine/Inkling-2-Mini-Strata"
+model_revision = "5623ceb47d7a01db827460ce1c23e7818a75661b"
 pack_pattern = "Inkling-2-Mini-SQ-10.strata"
 sums_pattern = "SHA256SUMS.txt"

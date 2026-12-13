@@ -19,3 +19,6 @@ reasoning_parser = "qwen3"
 vllm_spec = "vllm"
 vllm_enforce_eager = false
 vllm_language_model_only = true
+
+[worker]
+model_revision = "7908d42a71077a5e4dc458f273682b12dfe384a0"

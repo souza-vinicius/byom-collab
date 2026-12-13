@@ -1,0 +1,39 @@
+name = "FLUX.3 Image Klein (BF16 + encoder BF16)"
+description = "Geração de imagens em L4 (24 GiB); diffusion BF16 e encoder uncensored BF16."
+opencode_output_limit = 8192
+runtime = "image"
+catalog_model = "flux-3-image-klein"
+catalog_variant = "bf16"
+
+[config]
+model = "flux-3-image-klein"
+served_model_name = "flux-3-image-klein"
+max_model_len = 1
+gpu = "L4"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = false
+tool_call_parser = ""
+reasoning_parser = ""
+
+[worker]
+# Mesmo build Unsloth cuda13 dos outros perfis de imagem. O BF16 exige 18,15 GiB
+# de pesos e não cabe na T4; a L4 de 24 GiB é a GPU mínima.
+binary_url = "https://github.com/unslothai/stable-diffusion.cpp/releases/download/master-982-0518b34-u27b9ddc/sd-master-982-0518b34-u27b9ddc-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip"
+binary_sha256 = "5129f05af93cac94f6e6182007ff9b18284fbea71f930f4b93360bc5a35d50a1"
+binary_dir = "sdcpp"
+model_patterns = ["AtomicChat/FLUX-3-Image-Klein-GGUF::FLUX-3-Image-Klein-BF16.gguf", "AtomicChat/FLUX-3-Image-Klein-GGUF::vae/ae.safetensors", "AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF::Qwen3-VL-4B-Instruct-Uncensored-BF16.gguf"]
+
+model_revision = "b88bc03edf40e24846eaf7270b2ba9c2a9a1637f"
+
+# Revisões fixadas dos repos auxiliares.
+[worker.model_revisions]
+"AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF" = "84746e03e397cb042bd264c0cb9e40db9398c001"
+
+[worker.image_roles]
+diffusion = "AtomicChat/FLUX-3-Image-Klein-GGUF::FLUX-3-Image-Klein-BF16.gguf"
+vae = "AtomicChat/FLUX-3-Image-Klein-GGUF::vae/ae.safetensors"
+text_encoder = "AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF::Qwen3-VL-4B-Instruct-Uncensored-BF16.gguf"

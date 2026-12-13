@@ -1,0 +1,43 @@
+name = "FLUX.3 Image Klein (AD-Q5_K + encoder Q8_0)"
+description = "Geração de imagens em T4 (15 GiB); diffusion AD-Q5_K, encoder uncensored Q8_0 e VAE."
+opencode_output_limit = 8192
+runtime = "image"
+catalog_model = "flux-3-image-klein"
+catalog_variant = "q5k"
+
+[config]
+model = "flux-3-image-klein"
+served_model_name = "flux-3-image-klein"
+max_model_len = 1
+gpu = "T4"
+gpu_high_mem = false
+vllm_spec = "vllm"
+vllm_enforce_eager = false
+vllm_language_model_only = true
+gpu_memory_utilization = 0.92
+enable_auto_tool_choice = false
+tool_call_parser = ""
+reasoning_parser = ""
+
+[worker]
+# Mesmo build Unsloth cuda13 dos outros perfis de imagem (sm_75/80/86/89/90/
+# 100/120). O suporte a FLUX.3 entrou no sd.cpp em 2026-10-16; este build é de
+# 2026-11-15 e atende o mínimo master-968-8cd731e do card da AtomicChat.
+binary_url = "https://github.com/unslothai/stable-diffusion.cpp/releases/download/master-982-0518b34-u27b9ddc/sd-master-982-0518b34-u27b9ddc-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip"
+binary_sha256 = "5129f05af93cac94f6e6182007ff9b18284fbea71f930f4b93360bc5a35d50a1"
+binary_dir = "sdcpp"
+model_patterns = ["AtomicChat/FLUX-3-Image-Klein-GGUF::FLUX-3-Image-Klein-AD-Q5_K.gguf", "AtomicChat/FLUX-3-Image-Klein-GGUF::vae/ae.safetensors", "AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF::Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf"]
+
+# Papéis explícitos do sd-server para FLUX.3 (docs/models/flux3.md): diffusion
+# vai em --diffusion-model, vae em --vae e o encoder Qwen3-VL em --llm. Não há
+# --llm_vision: a edição usa imagens de referência no próprio pipeline.
+model_revision = "b88bc03edf40e24846eaf7270b2ba9c2a9a1637f"
+
+# Revisões fixadas dos repos auxiliares.
+[worker.model_revisions]
+"AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF" = "84746e03e397cb042bd264c0cb9e40db9398c001"
+
+[worker.image_roles]
+diffusion = "AtomicChat/FLUX-3-Image-Klein-GGUF::FLUX-3-Image-Klein-AD-Q5_K.gguf"
+vae = "AtomicChat/FLUX-3-Image-Klein-GGUF::vae/ae.safetensors"
+text_encoder = "AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF::Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf"
