@@ -507,7 +507,7 @@ def test_none_reasoning_is_not_injected(gateway_module):
 
 def test_all_documented_reasoning_values_are_valid(gateway_module, tmp_path):
     path = tmp_path / "session.json"
-    for value in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+    for value in ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"):
         payload = {"nonce": "n", "reasoning_effort": value}
         path.write_text(json.dumps(payload), encoding="utf-8")
         assert gateway_module.GatewayConfig.load(path).reasoning_effort == value
@@ -516,6 +516,52 @@ def test_all_documented_reasoning_values_are_valid(gateway_module, tmp_path):
         path.write_text(json.dumps(payload), encoding="utf-8")
         with pytest.raises(ValueError):
             gateway_module.GatewayConfig.load(path)
+
+
+def test_enable_thinking_false_nao_recebe_reasoning_effort_conflitante(gateway_module):
+    """Qwen4 Jinja lanca HTTP 500 se enable_thinking=false vier com reasoning_effort=high."""
+    fake = FakeVLLM()
+    app, _ = build_app(
+        gateway_module, fake, [], runtime="llama-cpp", reasoning_effort="high"
+    )
+    response = post_chat(
+        app,
+        [{"role": "user", "content": "oi"}],
+        chat_template_kwargs={"enable_thinking": False},
+    )
+    assert response.status_code == 200
+    kwargs = fake.requests[0]["chat_template_kwargs"]
+    assert kwargs["enable_thinking"] is False
+    assert "reasoning_effort" not in kwargs
+
+
+def test_reasoning_effort_off_recebe_enable_thinking_false(gateway_module):
+    """llama-server assume enable_thinking=true; Qwen4 Jinja exige enable_thinking=false com off."""
+    fake = FakeVLLM()
+    app, _ = build_app(
+        gateway_module, fake, [], runtime="llama-cpp", reasoning_effort="high"
+    )
+    response = post_chat(
+        app,
+        [{"role": "user", "content": "oi"}],
+        chat_template_kwargs={"reasoning_effort": "off"},
+    )
+    assert response.status_code == 200
+    kwargs = fake.requests[0]["chat_template_kwargs"]
+    assert kwargs["reasoning_effort"] == "off"
+    assert kwargs["enable_thinking"] is False
+
+
+def test_default_reasoning_effort_off_injeta_enable_thinking_false(gateway_module):
+    fake = FakeVLLM()
+    app, _ = build_app(
+        gateway_module, fake, [], runtime="llama-cpp", reasoning_effort="off"
+    )
+    response = post_chat(app, [{"role": "user", "content": "oi"}])
+    assert response.status_code == 200
+    kwargs = fake.requests[0]["chat_template_kwargs"]
+    assert kwargs["reasoning_effort"] == "off"
+    assert kwargs["enable_thinking"] is False
 
 
 def test_thinking_adds_token_and_strips_prior_thought(gateway_module):
@@ -954,8 +1000,10 @@ async def test_poll_readiness_executa_warmup_multitoken_no_llama_cpp_antes_de_fi
     assert gateway.model_ready is True
     assert gateway._warmup_done is True
     assert len(seen_warmup) == 1
-    assert seen_warmup[0]["max_tokens"] == 1
+    assert seen_warmup[0]["max_tokens"] == 4
     assert seen_warmup[0]["stream"] is False
+    assert seen_warmup[0]["cache_prompt"] is False
+    assert seen_warmup[0]["chat_template_kwargs"] == {"enable_thinking": False}
     assert seen_warmup[0]["model"] == "inkling-2-mini"
 
 

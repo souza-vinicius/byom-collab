@@ -66,7 +66,7 @@ DEFAULT_MAX_CONCURRENT_JOBS = 4
 MAX_CONCURRENT_JOBS_ENV = "BYOM_MAX_CONCURRENT_JOBS"
 #: União documentada, conferida em 2026-11-23. Origens por modelo no catálogo.
 REASONING_EFFORTS = frozenset(
-    {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+    {"off", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
 )
 #: `strata` entra porque o control do engine serve a mesma API da OpenAI em
 #: `/v1/chat/completions` e `/v1/models`; a prontidão é a mesma poll de
@@ -418,13 +418,16 @@ class Gateway:
                 {
                     "role": "user",
                     "content": (
-                        "Warmup prompt for multi-token CUDA kernel compilation: "
-                        "one two three four five."
+                        "Warmup prompt for multi-token CUDA and MTP kernel compilation: "
+                        "summarize this short sequence of numbers one two three four five "
+                        "six seven eight nine ten eleven twelve in four words."
                     ),
                 }
             ],
-            "max_tokens": 1,
+            "max_tokens": 4,
             "stream": False,
+            "cache_prompt": False,
+            "chat_template_kwargs": {"enable_thinking": False},
         }
         failure = ""
         self._warming_up = True
@@ -631,9 +634,14 @@ def _inject_reasoning_effort(body: bytes, effort: str | None) -> bytes:
 
     `effort=None` means the model's documentation does not define the field
     (Gemma 4): nothing is injected and Gemma's `enable_thinking` is untouched.
+
+    Qwen4's Jinja template raises HTTP 500 on conflicting thinking settings:
+    - `enable_thinking=false` with `reasoning_effort != 'off'` (so do not
+      inject a non-off default when the client explicitly disabled thinking);
+    - `reasoning_effort='off'` with `enable_thinking=true` (llama-server's
+      default when omitted, so pair `reasoning_effort='off'` with
+      `enable_thinking=False` unless the client already specified it).
     """
-    if effort is None:
-        return body
     payload = _json_object(body)
     if payload is None:
         return body
@@ -642,13 +650,25 @@ def _inject_reasoning_effort(body: bytes, effort: str | None) -> bytes:
         # Preserve the client's value: silently replacing it discards intent.
         log.warning("Preserving non-object chat_template_kwargs from client")
         return body
+    if _thinking_disabled_by_client(payload):
+        return body
+    changed = False
     if kwargs is None:
+        if effort is None:
+            return body
         kwargs = {}
         payload["chat_template_kwargs"] = kwargs
-    if "reasoning_effort" not in kwargs:
+    if effort is not None and "reasoning_effort" not in kwargs:
         kwargs["reasoning_effort"] = effort
-        return json.dumps(payload).encode()
-    return body
+        changed = True
+    if (
+        isinstance(kwargs.get("reasoning_effort"), str)
+        and kwargs["reasoning_effort"].strip().lower() == "off"
+        and "enable_thinking" not in kwargs
+    ):
+        kwargs["enable_thinking"] = False
+        changed = True
+    return json.dumps(payload).encode() if changed else body
 
 
 def _thinking_disabled_by_client(payload: dict[str, Any]) -> bool:
