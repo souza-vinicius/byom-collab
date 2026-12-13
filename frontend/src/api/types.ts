@@ -204,6 +204,8 @@ export interface LocalModelSpec {
   ram_estimate_gib: number;
   context_default: number;
   supports_thinking: boolean;
+  recommended?: boolean;
+  recommendation_note?: string;
   downloaded: boolean;
   selected: boolean;
   download_url: string;

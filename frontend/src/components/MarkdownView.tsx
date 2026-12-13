@@ -47,19 +47,23 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
   };
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-slate-700 bg-slate-950">
-      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs text-slate-400">
-        <span className="font-mono uppercase tracking-wider">{lang}</span>
+    <div className="my-2.5 overflow-hidden rounded-lg border border-line bg-code">
+      <div className="flex items-center justify-between border-b border-line bg-code-header px-3 py-1.5 text-xs text-ink-secondary">
+        <span className="font-mono font-medium text-code-ink">{lang}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-ink-secondary transition-colors hover:bg-raised hover:text-ink"
         >
-          {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? (
+            <Check className="h-3.5 w-3.5 text-ok" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
           <span>{copied ? "Copiado" : "Copiar"}</span>
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 text-xs leading-relaxed text-slate-100">
+      <pre className="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed text-code-ink">
         <code>{content}</code>
       </pre>
     </div>
@@ -71,7 +75,7 @@ export function MarkdownView({ content }: { content: string }) {
   const segments = splitMarkdownSegments(content);
 
   return (
-    <div className="byom-markdown space-y-2 text-sm text-slate-100">
+    <div className="byom-markdown space-y-2 text-[14.5px] leading-[1.64] text-ink">
       {segments.map((seg, idx) => {
         if (seg.kind === "code") {
           return <CodeBlock key={idx} lang={seg.lang ?? "texto"} content={seg.content} />;

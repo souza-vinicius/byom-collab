@@ -3,9 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Byom — Estúdio de IA & Colab</title>
+    <title>Byom — Bancada de IA & Colab</title>
+    <script>
+      try {
+        var stored = localStorage.getItem("byom-theme");
+        var theme = stored === "dark" || stored === "light" ? stored : "light";
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+        document.documentElement.style.colorScheme = "light";
+      }
+    </script>
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased selection:bg-sky-500/30">
+  <body class="bg-canvas text-ink antialiased selection:bg-accent-soft selection:text-accent-ink">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
