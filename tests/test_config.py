@@ -405,20 +405,6 @@ def test_chave_desconhecida_em_tabela_recusa_a_gravacao():
     assert "não reescreve tabelas" in str(excinfo.value)
 
 
-def test_tui_mostra_o_aviso_das_chaves_desconhecidas():
-    from byom import tui
-
-    path = config.config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('model = "x"\nchave_nova = 1\n', encoding="utf-8")
-    con = tui.criar_console(width=100, height=30, record=True)
-
-    cfg = tui._carregar_config(con)
-
-    assert cfg.model == "x"
-    assert "chave_nova" in con.export_text()
-
-
 # -- 5.11: BYOM_HOME/XDG_CONFIG_HOME têm de ser absolutos --------------------
 def test_byom_home_relativo_e_recusado(monkeypatch):
     monkeypatch.delenv("BYOM_CONFIG_DIR", raising=False)
@@ -461,10 +447,10 @@ def test_byom_home_vazio_e_recusado(monkeypatch):
 
 
 def test_uninstall_recusa_alvo_relativo():
-    from byom import llm_chat
+    from byom import session
 
-    with pytest.raises(llm_chat.LlmChatError) as excinfo:
-        llm_chat.validate_safe_byom_dir(Path("byom-relativo"))
+    with pytest.raises(session.SessionError) as excinfo:
+        session.validate_safe_byom_dir(Path("byom-relativo"))
 
     assert "relativo" in str(excinfo.value)
 

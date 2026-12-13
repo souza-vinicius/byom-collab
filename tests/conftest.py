@@ -52,9 +52,9 @@ def stub_ssh_key_validation(monkeypatch):
 @pytest.fixture(autouse=True)
 def stub_local_port_check(monkeypatch):
     """Isola testes unitários de portas 4000/4001 ocupadas no host."""
-    from byom import cli
+    from byom import session
 
-    monkeypatch.setattr(cli, "_port_free", lambda port: True)
+    monkeypatch.setattr(session, "port_free", lambda port: True)
 
 
 @pytest.fixture(autouse=True)

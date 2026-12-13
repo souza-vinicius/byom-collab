@@ -9,9 +9,8 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
-from byom import catalog, cli, config, opencode
+from byom import catalog, config, opencode, session
 
 PROFILE_IDS = {
     "qwen3.8-27b-32k",
@@ -113,12 +112,11 @@ def test_load_profile_rejects_path_input():
         raise AssertionError("path-like profile ID should be rejected")
 
 
-def test_configure_cli_saves_selected_profile():
-    result = CliRunner().invoke(cli.app, ["configure", "--profile", "qwen3.8-27b-32k"])
+def test_configure_saves_selected_profile():
+    result = session.configure_profile("qwen3.8-27b-32k")
 
-    assert result.exit_code == 0, result.output
-    assert "byom/qwen3.8-27b-32k" in result.output
-    assert "standard memory" in result.output
+    assert result.profile.opencode_model == "byom/qwen3.8-27b-32k"
+    assert result.cfg.gpu_high_mem is False
     saved = config.load_config()
     assert saved.profile == "qwen3.8-27b-32k"
     assert saved.max_model_len == 32768
@@ -130,7 +128,7 @@ def test_worker_payload_and_command_use_profile_values(tmp_path: Path):
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
 
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
@@ -141,7 +139,7 @@ def test_worker_payload_and_command_use_profile_values(tmp_path: Path):
 
     session_file = tmp_path / "session.json"
     session_file.write_text(json.dumps(payload), encoding="utf-8")
-    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    command_script = Path(session.worker_dir()) / "build_vllm_command.py"
     result = subprocess.run(
         [sys.executable, str(command_script), str(session_file)],
         check=True,
@@ -189,7 +187,7 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
 
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
@@ -202,7 +200,7 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
 
     session_file = tmp_path / "session.json"
     session_file.write_text(json.dumps(payload), encoding="utf-8")
-    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    command_script = Path(session.worker_dir()) / "build_vllm_command.py"
     result = subprocess.run(
         [sys.executable, str(command_script), str(session_file)],
         check=True,
@@ -247,7 +245,7 @@ def test_payload_da_sessao_propagas_propriedades_do_modelo(
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
 
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
@@ -316,7 +314,7 @@ def test_perfil_flux3_leva_tres_papeis_e_dezesseis_passos(tmp_path: Path):
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
 
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))

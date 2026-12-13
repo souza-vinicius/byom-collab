@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from byom import catalog, cli, config
+from byom import catalog, config, session
 
 RUNTIMES = {"vllm", "llama-cpp", "image", "strata", "tts"}
 
@@ -84,7 +84,7 @@ def test_payload_carrega_runtime_e_worker_settings(tmp_path: Path):
     config.apply_profile(cfg, "inkling-2-mini-q4-gguf")
     state = config.State(session="s", endpoint="", nonce="n", created_at="now")
     tar_path = tmp_path / "worker.tar.gz"
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
     import tarfile
 
     with tarfile.open(tar_path, "r:gz") as archive:
@@ -100,7 +100,7 @@ def test_payload_carrega_runtime_e_worker_settings(tmp_path: Path):
 
 
 def _command(cfg: dict, *, env: dict | None = None) -> list[str]:
-    script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    script = Path(session.worker_dir()) / "build_vllm_command.py"
     result = subprocess.run(
         [sys.executable, str(script), "/dev/stdin"],
         input=json.dumps(cfg),
@@ -176,7 +176,7 @@ def test_comando_por_runtime(tmp_path: Path):
 def test_mainline_gguf_file_renamed_to_gguf():
     import importlib.util
 
-    script = Path(cli._worker_dir()) / "prepare_runtime.py"
+    script = Path(session.worker_dir()) / "prepare_runtime.py"
     spec = importlib.util.spec_from_file_location("byom_prepare_runtime", script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -293,7 +293,7 @@ def test_build_image_args_recusa_servidor_ausente(build_module, tmp_path):
 
 def test_comando_imagem_falha_com_saida_legivel(tmp_path):
     """Sem manifest, o script termina com código 2 e a mensagem, não traceback."""
-    script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    script = Path(session.worker_dir()) / "build_vllm_command.py"
     result = subprocess.run(
         [sys.executable, str(script), "/dev/stdin"],
         input=json.dumps({"runtime": "image", "vllm_port": 8000}),

@@ -405,9 +405,7 @@ def test_lista_realmente_vazia_continua_devolvendo_lista_vazia(monkeypatch):
 
 def test_down_nao_limpa_state_quando_o_parse_falha(tmp_path, monkeypatch):
     """Formato desconhecido não é prova de que a VM morreu."""
-    from typer.testing import CliRunner
-
-    from byom import cli, config
+    from byom import config, session
 
     monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
     config.save_config(config.Config())
@@ -425,10 +423,11 @@ def test_down_nao_limpa_state_quando_o_parse_falha(tmp_path, monkeypatch):
         ),
     )
 
-    resultado = CliRunner().invoke(cli.app, ["down"])
+    eventos: list[session.SessionEvent] = []
+    confirmed = session.stop_session(config.Config(), emit=eventos.append)
 
-    assert resultado.exit_code == 1
-    assert "could not confirm" in resultado.output
+    assert confirmed is False
+    assert any("could not confirm" in e.message for e in eventos)
     estado = config.load_state()
     assert estado is not None and estado.session == "byom-viva"
 

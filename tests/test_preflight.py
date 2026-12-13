@@ -7,9 +7,8 @@ import urllib.error
 from pathlib import Path
 
 import pytest
-import typer
 
-from byom import cli, config, preflight
+from byom import config, preflight
 
 HF_FILES = {
     repo: [item["path"] for item in entries]
@@ -119,18 +118,22 @@ def test_check_profile_de_imagem_repassa_a_revisao_de_cada_repo():
         assert revision != "main"
 
 
-def test_cli_aborta_quando_o_repo_mudou(monkeypatch):
+def test_aborta_quando_o_repo_mudou(monkeypatch):
+    from byom import session
+
     cfg = config.Config(profile="qwen4-35b-a3b-ad-iq3s")
 
     def fake_check(_profile):
         raise preflight.PreflightError("O repositório mudou; faltou x.gguf")
 
     monkeypatch.setattr(preflight, "check_profile", fake_check)
-    with pytest.raises(typer.Exit):
-        cli._preflight_model(cfg)
+    with pytest.raises(session.SessionError, match="faltou x.gguf"):
+        session.preflight_model(cfg)
 
 
-def test_cli_avisa_e_continua_quando_o_hf_esta_indisponivel(monkeypatch):
+def test_avisa_e_continua_quando_o_hf_esta_indisponivel(monkeypatch):
+    from byom import session
+
     cfg = config.Config(profile="qwen4-35b-a3b-ad-iq3s")
     avisos = []
 
@@ -138,9 +141,7 @@ def test_cli_avisa_e_continua_quando_o_hf_esta_indisponivel(monkeypatch):
         raise preflight.PreflightUnavailable("timeout")
 
     monkeypatch.setattr(preflight, "check_profile", fake_check)
-    monkeypatch.setattr(cli, "_say", avisos.append)
-
-    cli._preflight_model(cfg)
+    session.preflight_model(cfg, emit=lambda ev: avisos.append(ev.message))
 
     assert avisos and "preflight inconclusivo" in avisos[0]
 

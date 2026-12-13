@@ -5,9 +5,8 @@ from __future__ import annotations
 import threading
 
 import pytest
-from typer.testing import CliRunner
 
-from byom import cli, config
+from byom import colab, config, session
 
 
 def _state(session: str, nonce: str = "n" * 32) -> config.State:
@@ -117,15 +116,14 @@ def test_duas_escritas_concorrentes_de_sessoes_diferentes_nao_se_misturam():
             assert final.session == "byom-a"
 
 
-def test_down_da_cli_e_recusado_enquanto_ha_transacao_em_andamento(monkeypatch):
+def test_down_e_recusado_enquanto_ha_transacao_em_andamento(monkeypatch):
     config.save_state(_state("byom-viva"))
     alocacao: list[str] = []
-    monkeypatch.setattr(cli.colab, "stop", lambda name: alocacao.append(name))
+    monkeypatch.setattr(colab, "stop", lambda name: alocacao.append(name))
 
-    with config.up_lock():
-        resultado = CliRunner().invoke(cli.app, ["down"])
+    with config.up_lock(), pytest.raises(session.SessionError) as excinfo:
+        session.stop_session(config.Config())
 
-    assert resultado.exit_code != 0
-    assert "está em andamento" in resultado.output
+    assert "está em andamento" in str(excinfo.value)
     assert alocacao == []
     assert config.load_state() is not None

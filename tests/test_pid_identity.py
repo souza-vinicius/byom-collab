@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from byom import cli, config
+from byom import config, session
 
 
 def _spawn(argv: list[str]) -> subprocess.Popen[bytes]:
@@ -44,26 +44,28 @@ def test_processo_com_byom_no_argv_mas_sem_estrutura_nao_e_do_byom(dorminhoco):
     )
     try:
         _esperar_argv(processo.pid, "byom")
-        assert cli._pid_is_byom(processo.pid, None, "byom-x") is False
+        assert session.pid_is_byom(processo.pid, None, "byom-x") is False
     finally:
         _matar(processo)
 
 
 def test_argv_estrutural_do_daemon_e_reconhecido(monkeypatch, dorminhoco):
-    monkeypatch.setattr(cli, "_process_argv", lambda pid: [sys.executable, "-m", "byom", "_daemon"])
+    monkeypatch.setattr(
+        session, "process_argv", lambda pid: [sys.executable, "-m", "byom", "_daemon"]
+    )
 
-    assert cli._pid_is_byom(dorminhoco.pid, None, "byom-x") is True
-    assert cli._structural_kind(["/usr/bin/python3", "-m", "byom", "_daemon"]) == "daemon"
-    assert cli._structural_kind(["/opt/bin/byom", "_daemon"]) == "daemon"
-    assert cli._structural_kind([sys.executable, "-c", "sleep", "byom"]) is None
+    assert session.pid_is_byom(dorminhoco.pid, None, "byom-x") is True
+    assert session.structural_kind(["/usr/bin/python3", "-m", "byom", "_daemon"]) == "daemon"
+    assert session.structural_kind(["/opt/bin/byom", "_daemon"]) == "daemon"
+    assert session.structural_kind([sys.executable, "-c", "sleep", "byom"]) is None
 
 
 def test_argv_estrutural_do_watchdog_exige_a_sessao(monkeypatch, dorminhoco):
     argv = ["colab", "--config", "x", "exec", "-s", "byom-x", "-f", "/w/watchdog.py"]
-    monkeypatch.setattr(cli, "_process_argv", lambda pid: argv)
+    monkeypatch.setattr(session, "process_argv", lambda pid: argv)
 
-    assert cli._pid_is_byom(dorminhoco.pid, None, "byom-x") is True
-    assert cli._pid_is_byom(dorminhoco.pid, None, "byom-outra") is False
+    assert session.pid_is_byom(dorminhoco.pid, None, "byom-x") is True
+    assert session.pid_is_byom(dorminhoco.pid, None, "byom-outra") is False
 
 
 def test_terminate_local_mata_so_com_identidade_estrutural(dorminhoco):
@@ -82,7 +84,7 @@ def test_terminate_local_mata_so_com_identidade_estrutural(dorminhoco):
         )
         config.save_state(estado)
 
-        cli._terminate_local(estado)
+        session.terminate_local(estado)
 
         time.sleep(0.2)
         assert processo.poll() is None
@@ -95,9 +97,9 @@ def test_terminate_local_mata_daemon_com_argv_estrutural(monkeypatch):
     processo = _spawn([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         monkeypatch.setattr(
-            cli, "_process_argv", lambda pid: [sys.executable, "-m", "byom", "_daemon"]
+            session, "process_argv", lambda pid: [sys.executable, "-m", "byom", "_daemon"]
         )
-        monkeypatch.setattr(cli, "TERMINATE_GRACE_S", 1.0)
+        monkeypatch.setattr(session, "TERMINATE_GRACE_S", 1.0)
         estado = config.State(
             session="byom-x",
             endpoint="",
@@ -107,7 +109,7 @@ def test_terminate_local_mata_daemon_com_argv_estrutural(monkeypatch):
         )
         config.save_state(estado)
 
-        cli._terminate_local(estado)
+        session.terminate_local(estado)
 
         processo.wait(timeout=10)
         assert processo.poll() is not None
@@ -118,18 +120,18 @@ def test_terminate_local_mata_daemon_com_argv_estrutural(monkeypatch):
 def test_sem_proc_a_decisao_nunca_e_morto(monkeypatch):
     """No macOS `start_ticks` é sempre None: o PID não pode ser dado como morto."""
     monkeypatch.setattr(config, "process_start_ticks", lambda pid: None)
-    monkeypatch.setattr(cli, "_has_proc", lambda: False)
+    monkeypatch.setattr(session, "has_proc", lambda: False)
     monkeypatch.setattr(
-        cli, "_process_argv", lambda pid: ["/usr/bin/python3", "-m", "byom", "_daemon"]
+        session, "process_argv", lambda pid: ["/usr/bin/python3", "-m", "byom", "_daemon"]
     )
 
-    veredito = cli._pid_is_byom(4_242, None, "byom-x")
+    veredito = session.pid_is_byom(4_242, None, "byom-x")
 
     assert veredito is True
     # Argv desconhecido: indefinido, nunca "morto".
-    monkeypatch.setattr(cli, "_process_argv", lambda pid: ["/usr/bin/python3", "-c", "x"])
-    assert cli._pid_is_byom(4_242, None, "byom-x") is None
-    assert cli._pid_is_byom(4_242, None, "byom-x") is not False
+    monkeypatch.setattr(session, "process_argv", lambda pid: ["/usr/bin/python3", "-c", "x"])
+    assert session.pid_is_byom(4_242, None, "byom-x") is None
+    assert session.pid_is_byom(4_242, None, "byom-x") is not False
 
 
 def test_sem_proc_usa_ps_para_ler_o_argv(monkeypatch):
@@ -144,12 +146,12 @@ def test_sem_proc_usa_ps_para_ler_o_argv(monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(config, "process_start_ticks", lambda pid: None)
-    monkeypatch.setattr(cli, "_has_proc", lambda: False)
-    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr(session, "has_proc", lambda: False)
+    monkeypatch.setattr(session.subprocess, "run", fake_run)
 
-    assert cli._pid_is_byom(4_242, None, "byom-x") is True
+    assert session.pid_is_byom(4_242, None, "byom-x") is True
     assert visto and visto[0][:3] == ["ps", "-p", "4242"]
 
 
 def test_pid_inexistente_continua_morto():
-    assert cli._pid_is_byom(4_194_303, None) is False
+    assert session.pid_is_byom(4_194_303, None) is False

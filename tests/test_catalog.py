@@ -119,7 +119,7 @@ def test_perfil_llama_cpp_conta_o_kv_que_o_argv_usa():
     """llama-cpp cobra f16 e o argv não emite flag de KV: os dois batem."""
     import importlib.util
 
-    from byom import cli
+    from byom import session
 
     fit = catalog.check_fit("qwen3.8-27b-gguf", "q4", "L4", 32768)
     variante = catalog.variant_by_id("qwen3.8-27b-gguf", "q4")
@@ -128,7 +128,7 @@ def test_perfil_llama_cpp_conta_o_kv_que_o_argv_usa():
     )
 
     spec = importlib.util.spec_from_file_location(
-        "byom_build_command_kv", cli._worker_dir() / "build_vllm_command.py"
+        "byom_build_command_kv", session.worker_dir() / "build_vllm_command.py"
     )
     assert spec is not None and spec.loader is not None
     modulo = importlib.util.module_from_spec(spec)
