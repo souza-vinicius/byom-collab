@@ -1,6 +1,6 @@
 {
   "source": "https://huggingface.co/api/models/{repo}/tree/main?recursive=true",
-  "captured_at": "2026-12-09",
+  "captured_at": "2026-12-13",
   "repos": {
     "leejet/Qwen-Image-2.1-GGUF": [
       {
@@ -1918,6 +1918,98 @@
       {
         "path": "recompute-20261205/metrics/wstar.json",
         "size": 3702
+      }
+    ],
+    "AtomicChat/FLUX-3-Image-Klein-GGUF": [
+      {
+        "path": ".gitattributes",
+        "size": 2143
+      },
+      {
+        "path": "FLUX-3-Image-Klein-AD-Q4_K.gguf",
+        "size": 3651828704
+      },
+      {
+        "path": "FLUX-3-Image-Klein-AD-Q5_K.gguf",
+        "size": 4436515808
+      },
+      {
+        "path": "FLUX-3-Image-Klein-BF16.gguf",
+        "size": 11097398240
+      },
+      {
+        "path": "FLUX-3-Image-Klein-Q8_0.gguf",
+        "size": 5991734240
+      },
+      {
+        "path": "LICENSE.md",
+        "size": 19593
+      },
+      {
+        "path": "NOTICE.md",
+        "size": 1075
+      },
+      {
+        "path": "README.md",
+        "size": 17593
+      },
+      {
+        "path": "quality-vs-size.png",
+        "size": 104332
+      },
+      {
+        "path": "samples-grid.png",
+        "size": 3512016
+      },
+      {
+        "path": "text_encoders/LICENSE",
+        "size": 11544
+      },
+      {
+        "path": "text_encoders/Qwen3-VL-4B-Instruct-AD-Q4_K.gguf",
+        "size": 2488823776
+      },
+      {
+        "path": "text_encoders/Qwen3-VL-4B-Instruct-AD-Q6_K.gguf",
+        "size": 3677270496
+      },
+      {
+        "path": "text_encoders/Qwen3-VL-4B-Instruct-Q8_0.gguf",
+        "size": 4280406272
+      },
+      {
+        "path": "vae/ae.safetensors",
+        "size": 336211292
+      }
+    ],
+    "AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF": [
+      {
+        "path": ".gitattributes",
+        "size": 2008
+      },
+      {
+        "path": "LICENSE",
+        "size": 11544
+      },
+      {
+        "path": "Qwen3-VL-4B-Instruct-Uncensored-AD-Q4_K.gguf",
+        "size": 2488824256
+      },
+      {
+        "path": "Qwen3-VL-4B-Instruct-Uncensored-AD-Q6_K.gguf",
+        "size": 3677270976
+      },
+      {
+        "path": "Qwen3-VL-4B-Instruct-Uncensored-BF16.gguf",
+        "size": 8051286688
+      },
+      {
+        "path": "Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf",
+        "size": 4280406688
+      },
+      {
+        "path": "README.md",
+        "size": 11961
       }
     ]
   }

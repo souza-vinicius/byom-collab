@@ -472,6 +472,14 @@ def test_perfis_turbo_resolvem_os_papeis_na_fixture_offline(prepare_module):
             assert prepare_module.match_file(HF_FILES[repo], pattern), (profile_id, role)
 
 
+def test_perfis_flux3_resolvem_os_papeis_na_fixture_offline(prepare_module):
+    for profile_id in ("flux-3-image-klein-q5k", "flux-3-image-klein-bf16"):
+        profile = config.load_profile(profile_id)
+        for role, spec in profile.worker["image_roles"].items():
+            repo, pattern = spec.split("::", 1)
+            assert prepare_module.match_file(HF_FILES[repo], pattern), (profile_id, role)
+
+
 # -- 4.1: o quant publicado é Q4_K, não Q4_K_M --------------------------------
 def test_match_file_resolve_o_quant_publicado_e_recusa_o_inexistente(prepare_module):
     """`leejet/Qwen-Image-2.1-GGUF` publica Q4_K (4,20 GB) e não Q4_K_M."""
