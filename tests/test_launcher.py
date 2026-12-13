@@ -78,6 +78,21 @@ def test_lancador_chama_server_run_quando_disponivel(tmp_path: Path, monkeypatch
     ]
 
 
+def test_lancador_sem_workspace_inicia_com_none(monkeypatch):
+    calls: list[dict] = []
+
+    def fake_run(*, port: int, open_browser: bool, workspace: Path | None) -> int:
+        calls.append({"port": port, "open_browser": open_browser, "workspace": workspace})
+        return 0
+
+    monkeypatch.setitem(sys.modules, "byom.server", SimpleNamespace(run=fake_run))
+
+    code = cli.run(["--no-browser"])
+
+    assert code == 0
+    assert calls == [{"port": 4173, "open_browser": False, "workspace": None}]
+
+
 def test_lancador_sem_server_retorna_codigo_2_limpo(monkeypatch, capsys):
     monkeypatch.delitem(sys.modules, "byom.server", raising=False)
     real_import = cli.importlib.import_module
