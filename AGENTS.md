@@ -34,9 +34,11 @@ Após qualquer mudança em `.agents/skills/hardmode/`, valide:
 .agents/skills/hardmode/scripts/validate-hardmode.sh
 ```
 
-## Skills Auxiliares deste Repositório
+## Arquitetura da Interface
 
-- **`tui-design`** — consulte [`.agents/skills/tui-design/SKILL.md`](.agents/skills/tui-design/SKILL.md) ao trabalhar na TUI (`src/byom/tui.py`): padrões de terminal, layout e interação (Rich/Textual).
+A antiga TUI/Open WebUI/Tkinter GUI foi substituída por uma interface web única em React + TypeScript (`frontend/`, compilada para `src/byom/ui_dist/`) servida pelo FastAPI/uvicorn em [src/byom/server.py](src/byom/server.py) (`127.0.0.1:4173`).
+
+- Em qualquer alteração de pacotes JS em `frontend/`, utilize **exclusivamente** o registro oficial do npm (`https://registry.npmjs.org/`).
 
 ## Documentação
 
