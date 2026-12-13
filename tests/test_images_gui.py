@@ -88,6 +88,67 @@ def test_edicao_com_multiplas_imagens_usa_multipart(tmp_path: Path):
     assert base64.b64decode(base64.b64encode(data)) == PNG
 
 
+def test_edicao_inclui_o_schedule_completo_do_turbo(tmp_path: Path):
+    image = tmp_path / "x.png"
+    image.write_bytes(PNG)
+    cfg = config.Config(profile="qwen-image-2.1-turbo-uncensored-q4k", runtime="image")
+    defaults = images_gui.generation_defaults(cfg)
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return _ok_response()
+
+    images_gui.send_request(
+        4000,
+        images_gui.ImageRequest(
+            prompt="melhore",
+            images=(image,),
+            size="1024x1024",
+            steps=int(defaults["steps"]),
+            guidance=float(defaults["guidance"]),
+            output_dir=tmp_path,
+            sample_method=defaults.get("sample_method"),
+            custom_sigmas=tuple(defaults["custom_sigmas"]),
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+
+    body = seen["body"]
+    assert isinstance(body, bytes)
+    assert b'"sample_method":"euler"' in body
+    assert b'"custom_sigmas":[1.0,0.978453' in body
+
+
+def test_prompt_com_sd_cpp_extra_args_nao_recebe_outra_tag(tmp_path: Path):
+    tagged = 'melhore <sd_cpp_extra_args>{"strength":0.3}</sd_cpp_extra_args>'
+    request = images_gui.ImageRequest(
+        prompt=tagged,
+        images=(),
+        size="1024x1024",
+        steps=30,
+        guidance=3.0,
+        output_dir=tmp_path,
+    )
+
+    assert images_gui._prompt_with_schedule(request) == tagged
+
+
+def test_generation_defaults_tolera_perfil_removido():
+    cfg = config.Config(profile="perfil-removido", runtime="image")
+
+    assert images_gui.generation_defaults(cfg) == {"steps": 25, "guidance": 1.0}
+
+
+def test_generation_defaults_do_turbo_incluem_sampler_e_sigmas():
+    cfg = config.Config(profile="qwen-image-2.1-turbo-uncensored-q4k", runtime="image")
+
+    defaults = images_gui.generation_defaults(cfg)
+
+    assert defaults["sample_method"] == "euler"
+    assert len(defaults["custom_sigmas"]) == 9
+
+
 def test_erro_http_vira_mensagem_legivel(tmp_path: Path):
     image = tmp_path / "x.png"
     image.write_bytes(PNG)

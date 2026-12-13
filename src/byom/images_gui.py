@@ -25,6 +25,8 @@ from . import catalog, config
 #: Tempo de leitura generoso: uma imagem de 30 passos na T4 pode levar minutos.
 DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=600.0, write=30.0, pool=5.0)
 SUPPORTED_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+SD_EXTRA_TAG = "sd_cpp_extra_args"
+FALLBACK_DEFAULTS: dict[str, int | float] = {"steps": 25, "guidance": 1.0}
 
 
 class ImageGuiError(RuntimeError):
@@ -39,6 +41,8 @@ class ImageRequest:
     steps: int
     guidance: float
     output_dir: Path
+    sample_method: str | None = None
+    custom_sigmas: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -52,11 +56,13 @@ def default_output_dir() -> Path:
     return config.byom_home() / "images"
 
 
-def generation_defaults(cfg: config.Config) -> tuple[int, float]:
-    """Passos e guidance documentados pelo modelo ativo."""
-    model_id, _variant_id = config.active_catalog_ref(cfg)
-    defaults = catalog.model_by_id(model_id).generation_defaults
-    return int(defaults.get("steps", 25)), float(defaults.get("guidance", 1.0))
+def generation_defaults(cfg: config.Config) -> dict[str, int | float | str | list[float]]:
+    """Schedule documentado pelo modelo ativo, com fallback se o perfil sumiu."""
+    try:
+        model_id, _variant_id = config.active_catalog_ref(cfg)
+        return dict(catalog.model_by_id(model_id).generation_defaults)
+    except ValueError:
+        return dict(FALLBACK_DEFAULTS)
 
 
 def profile_vision_capability(cfg: config.Config) -> bool | None:
@@ -89,11 +95,24 @@ def _error_message(response: httpx.Response) -> str:
     return str(payload)[:500]
 
 
-def _prompt_with_schedule(prompt: str, steps: int, guidance: float) -> str:
-    """Anexa o bloco nativo que o sd-server lê em `/v1/images/edits`."""
-    params = {"sample_steps": steps, "guidance": {"txt_cfg": guidance}}
+def _prompt_with_schedule(request: ImageRequest) -> str:
+    """Anexa o bloco nativo que o sd-server lê em `/v1/images/edits`.
+
+    Um prompt que já traz `<sd_cpp_extra_args>` é preservado: o gateway faz a
+    mesma checagem e duas tags conflitantes fariam o sd-server ignorar uma delas.
+    """
+    if f"<{SD_EXTRA_TAG}>" in request.prompt:
+        return request.prompt
+    params: dict[str, Any] = {
+        "sample_steps": request.steps,
+        "guidance": {"txt_cfg": request.guidance},
+    }
+    if request.sample_method is not None:
+        params["sample_method"] = request.sample_method
+    if request.custom_sigmas is not None:
+        params["custom_sigmas"] = list(request.custom_sigmas)
     block = json.dumps({"sample_params": params}, separators=(",", ":"))
-    return f"{prompt} <sd_cpp_extra_args>{block}</sd_cpp_extra_args>"
+    return f"{request.prompt} <{SD_EXTRA_TAG}>{block}</{SD_EXTRA_TAG}>"
 
 
 def _mime_for(path: Path) -> str:
@@ -127,7 +146,7 @@ def _post_generations(client: httpx.Client, request: ImageRequest) -> httpx.Resp
 
 def _post_edits(client: httpx.Client, request: ImageRequest) -> httpx.Response:
     data = {
-        "prompt": _prompt_with_schedule(request.prompt, request.steps, request.guidance),
+        "prompt": _prompt_with_schedule(request),
         "size": request.size,
         "n": "1",
     }
@@ -223,7 +242,15 @@ class ImagesApp:
         self.busy = False
         self._preview: Any = None
         self._output_dir = default_output_dir()
-        self._steps, self._guidance = generation_defaults(cfg)
+        defaults = generation_defaults(cfg)
+        self._steps = int(defaults.get("steps", 25))
+        self._guidance = float(defaults.get("guidance", 1.0))
+        method = defaults.get("sample_method")
+        self._sample_method = method if isinstance(method, str) else None
+        sigmas = defaults.get("custom_sigmas")
+        self._custom_sigmas = (
+            tuple(float(value) for value in sigmas) if isinstance(sigmas, list) else None
+        )
         self._vision = profile_vision_capability(cfg)
         self._build()
         self._poll_results()
@@ -423,6 +450,8 @@ class ImagesApp:
             steps=steps,
             guidance=guidance,
             output_dir=output_dir,
+            sample_method=self._sample_method,
+            custom_sigmas=self._custom_sigmas,
         )
         self._set_busy(True)
         self._log(
