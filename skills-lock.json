@@ -14,6 +14,13 @@
       "source": "viniciuscsouza/vstack",
       "sourceType": "github"
     },
+    "code-review": {
+      "commit": "8b6a2ddf559fa7284447181259883179b786b749",
+      "computedHash": "f0ae7cd6979a827f381c45da7916117a513f45e3ae437e407b0c6c78559435a6",
+      "skillPath": "src/v_mcp/skills/code-review/SKILL.md",
+      "source": "viniciuscsouza/vstack",
+      "sourceType": "github"
+    },
     "hardmode": {
       "commit": "3909c029b4b11eaa0f68da5ec4d24c9c666a3e67",
       "computedHash": "6260670f3ff841214e4cc90aab86ed3614f98a8b22fbf6808577dc46ab3c6d21",
