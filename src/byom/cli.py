@@ -32,6 +32,7 @@ from . import (
     harness_state,
     llm_chat,
     mensagens,
+    preflight,
     remote,
     webui,
 )
@@ -47,7 +48,8 @@ app = typer.Typer(
         "[bold]byom[/] roda um modelo numa GPU do Colab e expõe "
         "[cyan]http://127.0.0.1:4000/v1[/].\n\n"
         "Fluxo: [bold]init → configure → up → status → chat → down[/]. "
-        "Frontend: [bold]byom web[/]. Ex.: `byom up && byom web`."
+        "Clientes: [bold]byom chat[/], [bold]byom web[/] e [bold]byom images[/]. "
+        "Ex.: `byom up && byom images`."
     ),
     pretty_exceptions_show_locals=False,
     pretty_exceptions_short=True,
@@ -1016,6 +1018,27 @@ def _run_up(cfg: config.Config, force: bool, verbose: bool = False) -> None:
         _die(str(exc))
 
 
+def _preflight_model(cfg: config.Config) -> None:
+    """Valide os nomes dos pesos no HF antes de qualquer alocação.
+
+    Rede indisponível não bloqueia o `up` (o worker ainda pode baixar); um repo
+    que respondeu e não contém o padrão bloqueia, porque o bootstrap falharia
+    depois de gastar a GPU.
+    """
+    if not cfg.profile:
+        return
+    profile = config.load_profile(cfg.profile)
+    try:
+        preflight.check_profile(profile)
+    except preflight.PreflightUnavailable as exc:
+        _say(
+            f"Warning: preflight inconclusivo ({exc}); "
+            "continuando sem validar os arquivos do modelo no HF."
+        )
+    except preflight.PreflightError as exc:
+        _die(str(exc))
+
+
 def _run_up_transaction(cfg: config.Config, force: bool, verbose: bool = False) -> None:
     # O tee transcriptiona o `_say` para `logs/last-up.log` só dentro desta
     # transação; o hook é restaurado no `finally` do context manager. Nada do
@@ -1023,7 +1046,10 @@ def _run_up_transaction(cfg: config.Config, force: bool, verbose: bool = False) 
     with _tee_do_up() as tee_path:
         inicio = time.monotonic()
         etapa = "1/5"
-        _say("[1/5] Checking local configuration and GPU/model compatibility")
+        _say(
+            "[1/5] Checking local configuration, GPU/model compatibility "
+            "and model files on the Hub"
+        )
         try:
             existing = config.load_state()
         except config.StateFileError as exc:
@@ -1048,6 +1074,8 @@ def _run_up_transaction(cfg: config.Config, force: bool, verbose: bool = False) 
                 f"Cannot start: {key_problem}. "
                 "Move or delete it and run `byom init` to create a new one."
             )
+
+        _preflight_model(cfg)
 
         etapa = "2/5"
         _say("[2/5] Preparing the session")
@@ -1675,6 +1703,32 @@ def chat(
         if result.stderr:
             typer.echo(result.stderr, err=True)
         raise typer.Exit(result.returncode)
+
+
+@app.command(rich_help_panel=PANEL_CLIENTS)
+def images() -> None:
+    """Abre a GUI Tkinter para gerar ou editar imagens. Ex.: `byom images`."""
+    from . import images_gui
+
+    cfg = _load_config_or_die()
+    if cfg.runtime != "image":
+        _die(
+            f"O runtime atual é {cfg.runtime!r}; `byom images` exige um perfil de imagem. "
+            "Use `byom configure --profile <perfil-de-imagem>`."
+        )
+    try:
+        state = config.load_state()
+    except config.StateFileError as exc:
+        _die(str(exc))
+    if state is None:
+        _die(
+            "Nenhuma sessão ativa. Rode `byom up` antes de abrir a GUI de imagens; "
+            "a requisição é enviada ao proxy local."
+        )
+    try:
+        images_gui.launch(cfg)
+    except images_gui.ImageGuiError as exc:
+        _die(str(exc))
 
 
 @app.command(

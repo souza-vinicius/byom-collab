@@ -30,6 +30,7 @@ PROVIDER_ESPERADO = {
     "qwen-image-2.1": "Qwen (Alibaba Cloud)",
     "qwen-image-2.1-turbo-uncensored": "Qwen (Alibaba Cloud)",
     "qwen-image-2.1-omni-uncensored": "ChatR Labs",
+    "flux-3-image-klein": "Black Forest Labs",
     "minimax-m3.1-flash": "MiniMax",
     "glm-5.3-flash": "Z.ai",
     "deepseek-v4.1-flash": "DeepSeek",

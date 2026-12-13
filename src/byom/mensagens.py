@@ -27,7 +27,7 @@ DICA_PAGINACAO = (
     "role com ↑↓/PageUp/PageDown ou use os números para abrir um item."
 )
 
-TECLAS_MENU = "↑↓ navegar • atalhos 1–5 / c / i / a / h / q • Enter selecionar • Ctrl+C sair"
+TECLAS_MENU = "↑↓ navegar • atalhos 1–5 / q • Enter selecionar • Ctrl+C sair"
 TECLAS_SELECAO = "↑↓ navegar • digite para filtrar • Enter selecionar • Ctrl+C voltar"
 TECLAS_LISTA = "↑↓ navegar • Enter abrir • Ctrl+C voltar"
 TECLAS_CONFIRMACAO = "↑↓ ou s/n escolher • Enter confirmar • Ctrl+C cancelar"
@@ -38,32 +38,73 @@ MENU_PERGUNTA = "Escolha uma ação:"
 #: Tela inicial única, na ordem de uso. A saída (`q. Sair`) é fixa na TUI (D3).
 MENU_INICIAL: tuple[str, ...] = (
     "init",
-    "selecionar_gpu",
+    "selecionar_tarefa",
     "up",
     "status",
     "down",
-    "chat",
-    "imagem",
-    "audio",
-    "harness",
 )
 
 ATALHOS_MENU: dict[str, str] = {
     "init": "1",
-    "selecionar_gpu": "2",
+    "selecionar_tarefa": "2",
     "up": "3",
     "status": "4",
     "down": "5",
-    "chat": "c",
-    "imagem": "i",
-    "audio": "a",
-    "harness": "h",
 }
+
+#: Texto de apoio exibido abaixo de cada item da tela inicial.
+DESCRICOES_MENU: dict[str, str] = {
+    "init": "Verifica ssh/Colab, cria a chave e grava a configuração local.",
+    "selecionar_tarefa": (
+        "Escolhe o que você quer fazer e, em seguida, GPU, família e modelo."
+    ),
+    "up": "Aloca a GPU, valida os arquivos e publica a API local.",
+    "hub": "Abre as ações da sessão: chat, imagem, áudio, endpoints e curl.",
+    "status": "Mostra sessão, worker, túnel, endpoints e uso da conta.",
+    "down": "Desliga a VM remota e libera a GPU no Colab.",
+}
+
+SAIDA_TITULO = "A sessão continua ativa"
+SAIDA_AVISO = (
+    "Sair da TUI NÃO encerra a VM no Colab. Ela continuará consumindo unidades "
+    "de computação até você encerrar."
+)
+SAIDA_COMANDO = "uv run byom down"
+SAIDA_INSTRUCOES = (
+    "Para encerrar pelo terminal, rode:\n"
+    f"  {SAIDA_COMANDO}\n\n"
+    "Ou volte e use a opção 5) Encerrar sessão no Colab."
+)
+SAIDA_SEM_SESSAO = "Nenhuma sessão ativa. Você pode sair com segurança."
+
+HUB_TITULO = "O que fazer agora?"
+HUB_LEMBRETE = (
+    "A VM continua ativa e consumindo unidades até `uv run byom down` ou até "
+    "o idle timeout."
+)
+HUB_CURL_CHAT = """curl http://127.0.0.1:{port}/v1/chat/completions \\
+  -H 'Content-Type: application/json' \\
+  -d '{{"model":"{model}","messages":[{{"role":"user","content":"Olá"}}]}}'"""
+HUB_CURL_IMAGEM = """curl http://127.0.0.1:{port}/v1/images/generations \\
+  -H 'Content-Type: application/json' \\
+  -d '{{"model":"{model}","prompt":"uma paisagem","size":"1024x1024"}}'"""
+HUB_CURL_AUDIO = """curl http://127.0.0.1:{port}/v1/audio/speech \\
+  -H 'Content-Type: application/json' \\
+  -d '{{"model":"{model}","input":"Olá","voice":"vivian","language":"Portuguese"}}' \\
+  --output fala.wav"""
 
 ACOES: dict[str, tuple[str, str]] = {
     "init": (
         "Preparar ambiente local",
         "Verifica ssh e Colab CLI, cria a chave SSH e salva config.toml.",
+    ),
+    "selecionar_tarefa": (
+        "Selecionar Tarefa",
+        "Escolhe texto, imagem, áudio ou multimodal e depois GPU e modelo.",
+    ),
+    "hub": (
+        "O que fazer agora?",
+        "Reúne as ações, endpoints e exemplos da sessão ativa.",
     ),
     "configure": (
         "Aplicar modelo e GPU",
@@ -109,6 +150,16 @@ O_QUE_VAI_ACONTECER: dict[str, tuple[str, ...]] = {
         "Verifica se `ssh` e a CLI do Colab estão instalados e autenticados.",
         "Cria a chave SSH ed25519 caso ainda não exista.",
         "Grava as configurações padrão locais em config.toml.",
+    ),
+    "selecionar_tarefa": (
+        "Filtra o catálogo pela tarefa escolhida.",
+        "Mostra GPU, família, modelo, quantização e contexto que cabem na escolha.",
+        "Nada é gravado em config.toml antes da confirmação final.",
+    ),
+    "hub": (
+        "Mostra as ações possíveis para a tarefa e o runtime ativos.",
+        "Exibe endpoints locais, exemplos de curl e horário de início da sessão.",
+        "Não aloca nem encerra nada por conta própria.",
     ),
     "configure": (
         "Atualiza o modelo, a GPU padrão e a janela de contexto em config.toml.",
@@ -235,16 +286,18 @@ COMANDO_BASE = "byom"
 EQUIVALENTE_CLI = "Equivalente na CLI: {comando}"
 
 PROXIMO_ACAO: dict[str, tuple[str, str]] = {
-    "init": ("selecionar_gpu", "Selecionar GPU"),
+    "init": ("selecionar_tarefa", "Selecionar Tarefa"),
     "selecionar_gpu": ("up", "Iniciar sessão no Colab"),
+    "selecionar_tarefa": ("up", "Iniciar sessão no Colab"),
     "configure": ("up", "Iniciar sessão no Colab"),
-    "harness": ("up", "Iniciar sessão no Colab"),
-    "up": ("status", "Verificar estado da sessão"),
-    "status": ("down", "Encerrar sessão no Colab"),
-    "down": ("selecionar_gpu", "Selecionar GPU"),
-    "chat": ("down", "Encerrar sessão no Colab"),
-    "imagem": ("imagem", "Gerar outra imagem"),
-    "audio": ("audio", "Gerar outro áudio"),
+    "harness": ("hub", "Voltar ao hub da sessão"),
+    "up": ("hub", "O que fazer agora?"),
+    "hub": ("down", "Encerrar sessão no Colab"),
+    "status": ("hub", "O que fazer agora?"),
+    "down": ("selecionar_tarefa", "Selecionar Tarefa"),
+    "chat": ("hub", "Voltar ao hub da sessão"),
+    "imagem": ("hub", "Voltar ao hub da sessão"),
+    "audio": ("hub", "Voltar ao hub da sessão"),
 }
 
 #: Mantido para compatibilidade e cobertura textual.
@@ -443,6 +496,12 @@ DESCRICOES_PERFIS: dict[str, str] = {
     "qwen-image-2.1-omni-uncensored-q8": (
         "Pipeline Omni completo em 8 bits; requer L4 (24 GiB)."
     ),
+    "flux-3-image-klein-q5k": (
+        "Pipeline FLUX.3 completo (AD-Q5_K + encoder Q8_0); cabe na T4."
+    ),
+    "flux-3-image-klein-bf16": (
+        "Pipeline FLUX.3 BF16 (+ encoder BF16); requer L4 (24 GiB)."
+    ),
     "qwen3.8-27b-256k": ("Contexto completo de 256K para GPU A100 de 80 GiB (memória estendida)."),
     "qwen3.8-27b-32k": ("Perfil com contexto de 32K para GPU A100 padrão (40 GiB) ou L4."),
     "qwen3.8-27b-q3-gguf": ("Variante GGUF de 3 bits para L4; alternativa leve ao perfil AWQ."),
@@ -553,6 +612,12 @@ NOTAS_MODELOS: dict[str, tuple[str, ...]] = {
         "Schedule fixo: 8 passos, CFG 1,0, euler e 9 sigmas injetadas como "
         "sample_params.custom_sigmas.",
         "Encoder Qwen3-VL GGUF comum; o mmproj F16 é o projetor de visão usado só na edição.",
+    ),
+    "flux-3-image-klein": (
+        "Modelo de difusão do FLUX.3 Klein (5,6B) com encoder Qwen3-VL-4B "
+        "uncensored e VAE; geração em /v1/images/generations, não chat.",
+        "Schedule: 16 passos, CFG 1,0 e euler; agenda padrão do BFL, sem sigmas.",
+        "Licença FLUX Kommunity (não comercial); o encoder de texto é Apache-2.0.",
     ),
 }
 

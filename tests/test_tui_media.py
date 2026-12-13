@@ -142,20 +142,10 @@ def test_proximo_passo_de_configure_nao_oferece_harness(monkeypatch):
     assert titulos[-1] == "Voltar ao menu principal"
 
 
-def test_proximo_passo_de_up_oferece_geracao_de_imagem(monkeypatch):
-    titulos = _capturar_proximo_passo(monkeypatch, "up", "image")
-
-    assert "Gerar imagem" in titulos
-    assert all("Configurar harness" not in titulo for titulo in titulos)
-    assert all("Conversar com o modelo" not in titulo for titulo in titulos)
-
-
-def test_proximo_passo_de_up_oferece_geracao_de_audio(monkeypatch):
-    titulos = _capturar_proximo_passo(monkeypatch, "up", "tts")
-
-    assert "Gerar áudio" in titulos
-    assert all("Configurar harness" not in titulo for titulo in titulos)
-    assert all("Conversar com o modelo" not in titulo for titulo in titulos)
+def test_proximo_passo_de_up_oferece_o_hub_para_imagem_e_audio(monkeypatch):
+    for runtime in ("image", "tts"):
+        titulos = _capturar_proximo_passo(monkeypatch, "up", runtime)
+        assert any("O que fazer agora?" in titulo for titulo in titulos)
 
 
 def test_tui_imagem_recusa_runtime_de_chat(monkeypatch):

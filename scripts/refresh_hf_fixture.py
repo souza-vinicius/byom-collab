@@ -22,11 +22,15 @@ REPOS = (
     "Comfy-Org/Qwen-Image-2.1",
     "AtomicChat/Qwen-Image-2.1-Turbo-GGUF",
     "AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF",
+    "AtomicChat/FLUX-3-Image-Klein-GGUF",
+    "AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF",
     "Qwen/Qwen3-VL-8B-Instruct-GGUF",
     "unsloth/Inkling-2-Mini-GGUF",
     "unsloth/Muse-Glimmer-30B-GGUF",
     "unsloth/gemma-4-26B-A4B-it-GGUF",
     "unsloth/gemma-4-31B-it-GGUF",
+    "unsloth/Qwen4-35B-A3B-GGUF",
+    "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
 )
 
 

@@ -1,0 +1,24 @@
+{
+  "root": ".",
+  "out": ".context-audit/ablation",
+  "conditions": {
+    "A": ["AGENTS.md", "CLAUDE.md", "docs/"],
+    "B": ["AGENTS.md", "docs/domain.md"],
+    "C": ["AGENTS.md"]
+  },
+  "replicas": 3,
+  "run": {
+    "command": ["python", "-m", "pytest", "-q"],
+    "timeout_s": 1800,
+    "score_regex": "SCORE=(\\d+(?:\\.\\d+)?)"
+  },
+  "prune_rule": {
+    "full": "A",
+    "pruned": "B",
+    "min_delta": 2.0
+  },
+  "copy_artifacts": ["*.json", "*.txt"],
+  "token_divisor": 4,
+  "seed": 7,
+  "exclude": []
+}

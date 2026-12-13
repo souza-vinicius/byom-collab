@@ -31,6 +31,12 @@ model_patterns = ["Comfy-Org/Qwen-Image-2.1::diffusion_models/qwen_image_2.1_int
 # Papéis explícitos: cada um vira uma flag do sd-server confirmada em
 # https://github.com/leejet/stable-diffusion.cpp/blob/532d2c1/docs/models/qwen_image_2.1.md
 # (consultado em 2026-11-24): --diffusion-model, --vae, --llm.
+model_revision = "aacf31a6d48e707f352ecba714cee0680da3479b"
+
+# Revisões fixadas dos repos auxiliares.
+[worker.model_revisions]
+"Qwen/Qwen3-VL-8B-Instruct-GGUF" = "f982a07559d4a2f6c8744d840bf6fccab30eea96"
+
 [worker.image_roles]
 diffusion = "Comfy-Org/Qwen-Image-2.1::diffusion_models/qwen_image_2.1_int8_convrot.safetensors"
 vae = "Comfy-Org/Qwen-Image-2.1::vae/qwen_image_2.1_vae_bf16.safetensors"

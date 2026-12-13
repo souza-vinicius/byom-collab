@@ -57,14 +57,35 @@ def _primeiro_perfil(escolhido: dict[str, Any]):
 # ---------------------------------------------------------------------------
 
 
+def _primeira_familia(escolhas: list[Any]) -> Any:
+    return next(
+        choice.value
+        for choice in escolhas
+        if getattr(choice, "value", None) not in (None, "__gpu__", "__menu__")
+    )
+
+
+def _primeiro_modelo(escolhas: list[Any]) -> Any:
+    return next(
+        choice.value
+        for choice in escolhas
+        if getattr(choice, "value", None) not in (None, "__voltar__", "__menu__")
+    )
+
+
 def test_mostrar_menu_grava_o_par_gpu_e_modelo(monkeypatch, isolated_home):
+    cfg = config.Config()
+    cfg.ssh_key_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.ssh_key_path.write_text("PRIVATE", encoding="utf-8")
+    config.save_config(cfg)
     monkeypatch.setattr(tui, "_perguntar_proximo_passo", lambda *a, **k: "menu")
-    escolhido: dict[str, Any] = {}
     respostas = [
-        "selecionar_gpu",  # menu
-        "L4",  # lista de GPUs
-        _primeiro_perfil(escolhido),  # modelos compatíveis com L4
-        "usar",  # confirmação do par
+        "selecionar_tarefa",  # menu
+        "texto",  # tarefa
+        "L4",  # GPU
+        _primeira_familia,  # família
+        _primeiro_modelo,  # modelo
+        "usar",  # detalhe: usar este modelo
         True,  # _confirmar("configure")
         None,  # menu principal: sair
     ]
@@ -74,19 +95,17 @@ def test_mostrar_menu_grava_o_par_gpu_e_modelo(monkeypatch, isolated_home):
 
     tui.mostrar_menu(tui)
 
-    item = escolhido["item"]
     cfg = config.load_config()
-    assert cfg.profile == item.profile.id
+    perfil = config.load_profile(cfg.profile)
     assert (cfg.gpu, cfg.gpu_high_mem) == ("L4", False)
-    assert cfg.max_model_len == item.contexto_servido
-    assert cfg.max_model_len >= item.profile.settings["max_model_len"]
+    assert cfg.max_model_len >= perfil.settings["max_model_len"]
     assert config.check_compatibility(cfg).fits
 
     texto = config.config_path().read_text(encoding="utf-8")
     assert 'gpu = "L4"' in texto
     assert "gpu_high_mem = false" in texto
-    assert f'profile = "{item.profile.id}"' in texto
-    assert f"max_model_len = {item.contexto_servido}" in texto
+    assert f'profile = "{perfil.id}"' in texto
+    assert f"max_model_len = {cfg.max_model_len}" in texto
 
 
 def test_par_gpu_e_modelo_nao_grava_nada_antes_da_confirmacao(monkeypatch, isolated_home):

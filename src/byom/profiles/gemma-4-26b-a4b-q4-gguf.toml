@@ -24,6 +24,7 @@ binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12649/lla
 binary_sha256 = "110c23ca68ff1967806e248bcc3a726368ad74d261470ad165a0edcec339d0fa"
 binary_dir = "llama.cpp"
 model_repo = "unsloth/gemma-4-26B-A4B-it-GGUF"
+model_revision = "c099eb48e663fd284577b04978a94ffccb261841"
 model_patterns = ["*UD-Q4_K_XL*", "*mmproj*"]
 main_pattern = "*UD-Q4_K_XL*"
 mmproj_pattern = "*mmproj*"

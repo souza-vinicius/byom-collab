@@ -174,7 +174,7 @@ def test_proximo_passo_recomendado_por_estado():
         "ambiente_configurado": True,
     }
     # O perfil é escolhido dentro da tela inicial "Selecionar GPU" (atalho 2).
-    assert tui.proximo_passo_recomendado(tui.EstadoLocal(**sem_perfil)) == "selecionar_gpu"
+    assert tui.proximo_passo_recomendado(tui.EstadoLocal(**sem_perfil)) == "selecionar_tarefa"
 
     pronto = {**sem_perfil, "perfil_id": "qwen3.8-27b-32k", "perfil_nome": "Qwen3.8 27B (32k)"}
     assert tui.proximo_passo_recomendado(tui.EstadoLocal(**pronto)) == "up"
@@ -345,8 +345,8 @@ def test_fluxo_simulado_completo_sem_chamadas_reais(monkeypatch, isolated_home):
     assert ok is True
     assert tui.ler_estado_local().perfil_id == "qwen3.8-27b-32k"
 
-    # 3. up simulado
-    assert tui._executar_up(rec, cli, tui.ler_estado_local()) == "menu"
+    # 3. up simulado: a TUI abre o hub da sessão
+    assert tui._executar_up(rec, cli, tui.ler_estado_local()) == "acao:hub"
     assert tui.ler_estado_local().sessao_ativa is True
 
     # 4. status simulado
@@ -408,6 +408,53 @@ def test_menu_sem_atalhos_duplicados_e_foco_no_recomendado():
     assert ("selected", "noreverse") in tui._estilo_select().style_rules
 
 
+def test_confirmacao_de_up_mostra_sim_antes_de_nao(monkeypatch):
+    import questionary
+
+    capturadas = {}
+
+    class Pergunta:
+        def ask(self):
+            return False
+
+    def fake_select(mensagem, *, choices, **kwargs):
+        capturadas["choices"] = choices
+        return Pergunta()
+
+    monkeypatch.setattr(questionary, "select", fake_select)
+
+    assert tui._confirmar("up", default=True) is False
+    assert [choice.title for choice in capturadas["choices"]] == [
+        "Sim, continuar",
+        "Não, voltar ao menu",
+    ]
+
+    # Forçar a troca encerra a sessão existente: "Não" continua primeiro.
+    assert tui._confirmar("up_force", default=False) is False
+    assert [choice.title for choice in capturadas["choices"]] == [
+        "Não, voltar ao menu",
+        "Sim, continuar",
+    ]
+
+
+def test_opcoes_up_usa_sim_como_padrao_so_sem_sessao_existente(monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(
+        tui,
+        "_confirmar",
+        lambda chave, **kwargs: chamadas.append((chave, kwargs)) or False,
+    )
+    monkeypatch.setattr(tui.config, "load_state", lambda: None)
+    with pytest.raises(KeyboardInterrupt):
+        tui._opcoes_up()
+    assert chamadas[-1] == ("up", {"default": True})
+
+    monkeypatch.setattr(tui.config, "load_state", lambda: object())
+    with pytest.raises(KeyboardInterrupt):
+        tui._opcoes_up()
+    assert chamadas[-1] == ("up_force", {"default": False})
+
+
 def test_up_tui_nao_configura_harness_automaticamente(monkeypatch, isolated_home):
     cfg = config.Config()
     config.apply_profile(cfg, "inkling-2-mini-q4-gguf")
@@ -464,7 +511,7 @@ def test_up_tui_nao_configura_harness_automaticamente(monkeypatch, isolated_home
     monkeypatch.setattr(tui, "_confirmar", lambda *a, **kw: True)
     monkeypatch.setattr(tui, "_perguntar_proximo_passo", lambda *a, **kw: "menu")
 
-    assert tui._executar_up(rec, cli, tui.ler_estado_local()) == "menu"
+    assert tui._executar_up(rec, cli, tui.ler_estado_local()) == "acao:hub"
     assert "Sessão iniciada e API pronta" in rec.export_text(clear=False)
     assert jsonc.read_bytes() == original.encode("utf-8")
 
@@ -567,6 +614,35 @@ def test_init_tui_recusa_chave_ssh_invalida(monkeypatch, isolated_home):
     assert "chave SSH" in exc.value.falha
 
 
+def test_init_tui_decodifica_saida_bytes_do_colab_antes_do_erro(monkeypatch, isolated_home):
+    """Regressão: `colab.run` devolve bytes; o join dos detalhes não pode quebrar."""
+    from byom import remote
+
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/ssh")
+    monkeypatch.setattr(cli.colab, "version", lambda: "Version: 0.7.5")
+    monkeypatch.setattr(
+        cli.colab,
+        "run",
+        lambda args, check=False: SimpleNamespace(
+            returncode=0,
+            stdout=b"Hardware: L4 Session: abc",
+            stderr=b"",
+        ),
+    )
+    cfg = config.Config()
+    cfg.ssh_key_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.ssh_key_path.write_text("PRIVATE", encoding="utf-8")
+    monkeypatch.setattr(
+        remote, "validate_ssh_key", lambda p: "o arquivo x não é uma chave privada SSH válida"
+    )
+    monkeypatch.setattr(tui, "_confirmar", lambda *a, **k: True)
+    con = tui.Console(width=100, record=True, force_terminal=False)
+    with pytest.raises(tui._ErroEtapa) as exc:
+        tui._executar_init(con, cli, tui.ler_estado_local())
+    assert "chave SSH" in exc.value.falha
+    assert "Hardware: L4 Session: abc" in exc.value.detalhes_tecnicos
+
+
 def test_spinner_continua_escrevendo_no_terminal_durante_redirect_stdout(monkeypatch):
     """Regressão: o refresh em thread seguia o stdout redirecionado e o spinner parava."""
     import contextlib
@@ -594,7 +670,7 @@ def test_spinner_continua_escrevendo_no_terminal_durante_redirect_stdout(monkeyp
     assert capturado.getvalue() == ""
 
 
-def test_proximo_passo_apos_up_oferece_chat_primeiro(monkeypatch):
+def test_proximo_passo_apos_up_oferece_o_hub_primeiro(monkeypatch):
     import questionary
 
     estado = tui.EstadoLocal(
@@ -623,11 +699,11 @@ def test_proximo_passo_apos_up_oferece_chat_primeiro(monkeypatch):
 
     assert tui._perguntar_proximo_passo("up", estado) == "menu"
     primeira = next(c for c in capturadas if not isinstance(c, questionary.Separator))
-    assert primeira.title == M.ACOES["chat"][0]
-    assert primeira.value == "acao:chat"
+    assert primeira.title == f"{M.ACOES['hub'][0]} (próximo passo recomendado)"
+    assert primeira.value == "acao:hub"
 
 
-def test_renderizar_menu_estatico_tem_nove_itens_sem_ajuda():
+def test_renderizar_menu_estatico_tem_cinco_itens_sem_ajuda():
     estado = tui.EstadoLocal(
         config_existe=True,
         chave_ssh_existe=True,
@@ -646,29 +722,19 @@ def test_renderizar_menu_estatico_tem_nove_itens_sem_ajuda():
     itens = [
         linha.strip()
         for linha in texto.splitlines()
-        if re.match(r"^[1-5ciahq]\.\s", linha.strip())
+        if re.match(r"^[1-5q]\.\s", linha.strip())
     ]
 
-    assert [item.split()[0] for item in itens] == [
-        "1.",
-        "2.",
-        "3.",
-        "4.",
-        "5.",
-        "c.",
-        "i.",
-        "a.",
-        "h.",
-        "q.",
-    ]
+    assert [item.split()[0] for item in itens] == ["1.", "2.", "3.", "4.", "5.", "q."]
     assert itens[0].startswith("1. Preparar ambiente local")
     assert "★ recomendado" in itens[0]
-    assert itens[1] == "2. Selecionar GPU"
+    assert itens[1] == "2. Selecionar Tarefa [requer preparar ambiente]"
     assert "[requer preparar ambiente]" in itens[2]
-    assert itens[6].startswith("i. Gerar imagem")
-    assert itens[7].startswith("a. Gerar áudio")
-    assert itens[8] == "h. Configurar harness (OpenCode / dsh)"
-    assert itens[9] == "q. Sair"
+    assert itens[3] == "4. Verificar estado da sessão"
+    assert itens[4] == "5. Encerrar sessão no Colab [sem sessão ativa]"
+    assert itens[5] == "q. Sair"
+    assert "Verifica ssh/Colab" in texto
+    assert "Escolhe o que você quer fazer" in texto
     assert "Ajuda" not in texto
 
 
@@ -705,14 +771,14 @@ def test_aplicar_par_gpu_modelo_recusa_par_que_nao_cabe_e_nao_grava(isolated_hom
     assert "não cabe em T4" in rec.export_text(clear=False)
 
 
-def test_menu_fecha_com_audio_e_harness_antes_de_sair():
-    assert M.MENU_INICIAL[-2:] == ("audio", "harness")
-    assert len(M.MENU_INICIAL) == 9
+def test_menu_inicial_tem_cinco_itens_e_acoes_do_hub_continuam_disponiveis():
+    assert M.MENU_INICIAL == ("init", "selecionar_tarefa", "up", "status", "down")
     assert set(M.ATALHOS_MENU) == set(M.MENU_INICIAL)
     assert len(set(M.ATALHOS_MENU.values())) == len(M.ATALHOS_MENU)
     assert "chat" in M.ACOES and "chat" in M.PROXIMO_ACAO
     assert "imagem" in M.ACOES and "imagem" in M.PROXIMO_ACAO
     assert "audio" in M.ACOES and "audio" in M.PROXIMO_ACAO
+    assert "hub" in M.ACOES and "hub" in M.PROXIMO_ACAO
 
 
 def test_chat_tui_sem_sessao_oferece_iniciar_sessao(monkeypatch, isolated_home):
@@ -726,6 +792,8 @@ def test_chat_tui_com_sessao_configura_e_executa_llm_chat(monkeypatch, tmp_path,
     import questionary
 
     monkeypatch.setenv("BYOM_HOME", str(tmp_path / "byom-chat"))
+    # O host pode ter um daemon real nas portas 4000/4001; o teste é da TUI.
+    monkeypatch.setattr(cli, "_daemon_status", lambda *a, **k: None)
     config.save_state(
         config.State(session="byom-x", endpoint="e", nonce="n" * 32, created_at="2026-01-01")
     )
@@ -757,6 +825,8 @@ def _executar_chat_com_resultado(monkeypatch, tmp_path, resultado_chat):
     import questionary
 
     monkeypatch.setenv("BYOM_HOME", str(tmp_path / "byom-chat"))
+    # Isola de um daemon real do host nas portas 4000/4001.
+    monkeypatch.setattr(cli, "_daemon_status", lambda *a, **k: None)
     config.save_state(
         config.State(session="byom-x", endpoint="e", nonce="n" * 32, created_at="2026-01-01")
     )
@@ -836,6 +906,33 @@ def test_up_tui_explica_indisponibilidade_do_colab_sem_culpar_a_cota(
     assert "verifique suas unidades" not in erro.acao.lower()
     assert "tente" in erro.acao.lower()
     assert "Service Unavailable" in erro.detalhes_tecnicos
+
+
+def test_up_tui_aborta_antes_de_alocar_quando_o_repo_mudou(monkeypatch, isolated_home):
+    cfg = config.Config()
+    config.apply_profile(cfg, "gemma-4-12b-q4-gguf")
+    cfg.ssh_key_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.ssh_key_path.write_text("PRIVATE", encoding="utf-8")
+    config.save_config(cfg)
+
+    monkeypatch.setattr(tui, "_confirmar", lambda *a, **k: True)
+    monkeypatch.setattr(
+        tui.preflight,
+        "check_profile",
+        lambda *a, **k: (_ for _ in ()).throw(
+            tui.preflight.PreflightError("O repositório mudou; faltou o shard 2.")
+        ),
+    )
+    alocacoes = []
+    monkeypatch.setattr(cli, "_create_colab_session", lambda *a, **k: alocacoes.append(1))
+    rec = tui.criar_console(width=100, height=30, record=True)
+
+    with pytest.raises(tui._ErroEtapa) as exc:
+        tui._executar_up(rec, cli, tui.ler_estado_local())
+
+    assert alocacoes == []
+    assert "repositório" in exc.value.falha.lower()
+    assert "Nenhuma GPU foi alocada" in exc.value.acao
 
 
 def test_up_tui_recusa_quando_outro_up_esta_em_andamento(monkeypatch, isolated_home):

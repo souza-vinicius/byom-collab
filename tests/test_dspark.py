@@ -229,7 +229,9 @@ def test_drafter_vai_para_o_manifest_e_para_o_argv(tmp_path, monkeypatch, prepar
     monkeypatch.setattr(prepare_module, "BYOM_DIR", byom)
     monkeypatch.setattr(prepare_module, "MODEL_DIR", byom / "models")
     monkeypatch.setattr(prepare_module, "MANIFEST", byom / "runtime_manifest.json")
-    monkeypatch.setattr(prepare_module, "hf_files", lambda repo: arquivos)
+    monkeypatch.setattr(
+        prepare_module, "hf_files", lambda repo, revision="main": arquivos
+    )
 
     baixados: list[tuple[str, Path]] = []
 

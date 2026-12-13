@@ -1,10 +1,45 @@
 {
   "skills": {
+    "auditoria-de-contexto": {
+      "commit": "8b6a2ddf559fa7284447181259883179b786b749",
+      "computedHash": "2b37f8affbde8027fdc1901c84f44578ad8be2f1e9e5932a00a8dc043802ff77",
+      "skillPath": ".agents/skills/auditoria-de-contexto/SKILL.md",
+      "source": "viniciuscsouza/vstack",
+      "sourceType": "github"
+    },
+    "cli-design": {
+      "commit": "8b6a2ddf559fa7284447181259883179b786b749",
+      "computedHash": "c6b289b1775759ab1435679d1e3ccd9892b8177d5c69db9a020efba38b79ae54",
+      "skillPath": "src/v_mcp/skills/cli-design/SKILL.md",
+      "source": "viniciuscsouza/vstack",
+      "sourceType": "github"
+    },
+    "code-review": {
+      "commit": "8b6a2ddf559fa7284447181259883179b786b749",
+      "computedHash": "f0ae7cd6979a827f381c45da7916117a513f45e3ae437e407b0c6c78559435a6",
+      "skillPath": "src/v_mcp/skills/code-review/SKILL.md",
+      "source": "viniciuscsouza/vstack",
+      "sourceType": "github"
+    },
     "hardmode": {
       "commit": "3909c029b4b11eaa0f68da5ec4d24c9c666a3e67",
       "computedHash": "6260670f3ff841214e4cc90aab86ed3614f98a8b22fbf6808577dc46ab3c6d21",
       "skillPath": "hardmode/SKILL.md",
       "source": "viniciuscsouza/pstack",
+      "sourceType": "github"
+    },
+    "plano-alinhado": {
+      "commit": "8b6a2ddf559fa7284447181259883179b786b749",
+      "computedHash": "be778cdd93aeaae598cc4b2631f26b890a9845e38902c7587746fd6d4dcffbf2",
+      "skillPath": ".agents/skills/plano-alinhado/SKILL.md",
+      "source": "viniciuscsouza/vstack",
+      "sourceType": "github"
+    },
+    "software-design": {
+      "commit": "8b6a2ddf559fa7284447181259883179b786b749",
+      "computedHash": "e3bf0eb990ff88e3206d94441e0fd2695c8c45c9ea2f5772c535987ad96935f7",
+      "skillPath": "src/v_mcp/skills/software-design/SKILL.md",
+      "source": "viniciuscsouza/vstack",
       "sourceType": "github"
     }
   },

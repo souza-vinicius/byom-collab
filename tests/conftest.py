@@ -55,3 +55,17 @@ def stub_local_port_check(monkeypatch):
     from byom import cli
 
     monkeypatch.setattr(cli, "_port_free", lambda port: True)
+
+
+@pytest.fixture(autouse=True)
+def stub_preflight(request, monkeypatch):
+    """Nenhum teste de `up` depende da rede do HF.
+
+    Os testes de `src/byom/preflight.py` ficam de fora e exercitam a função real
+    com uma árvore injetada; a integração da CLI é testada lá também.
+    """
+    if request.node.path.name == "test_preflight.py":
+        return
+    from byom import preflight
+
+    monkeypatch.setattr(preflight, "check_profile", lambda *args, **kwargs: None)

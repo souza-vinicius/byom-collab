@@ -37,5 +37,6 @@ engine_dir = "strata-engine"
 # o `prepare_runtime` então confere contra o `lfs.oid` do tree, que é o sha256 do
 # conteúdo (bate com o sums nos quatro packs que ele cobre).
 model_repo = "strata-engine/Inkling-2-Mini-Strata"
+model_revision = "5623ceb47d7a01db827460ce1c23e7818a75661b"
 pack_pattern = "Inkling-2-Mini-SQv2-20.strata"
 sums_pattern = "SHA256SUMS.txt"

@@ -473,7 +473,9 @@ def test_prepare_carrega_o_mtp_como_modelo_e_nao_como_drafter(
     monkeypatch.setattr(prepare_module, "BYOM_DIR", byom)
     monkeypatch.setattr(prepare_module, "MODEL_DIR", byom / "models")
     monkeypatch.setattr(prepare_module, "MANIFEST", byom / "runtime_manifest.json")
-    monkeypatch.setattr(prepare_module, "hf_files", lambda repo: arquivos)
+    monkeypatch.setattr(
+        prepare_module, "hf_files", lambda repo, revision="main": arquivos
+    )
 
     def _download(url: str, destino: Path, sha: str | None = None) -> None:
         destino.parent.mkdir(parents=True, exist_ok=True)
@@ -772,7 +774,7 @@ def strata_prepare(prepare_module, monkeypatch, tmp_path):
     monkeypatch.setattr(
         prepare_module,
         "hf_entries",
-        lambda repo: [
+        lambda repo, revision="main": [
             {
                 "path": pack_nome,
                 "size": 10_471_526_400,
