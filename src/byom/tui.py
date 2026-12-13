@@ -2349,6 +2349,7 @@ def _executar_selecionar_tarefa(con: Console, estado: EstadoLocal) -> str:
             "Prepare o ambiente local (ssh/Colab) antes de escolher tarefa e modelo.",
             estilo="yellow",
         )
+        _aguardar_enter(con)
         return "menu"
     bloqueio = _troca_bloqueada_por_sessao(con)
     if bloqueio:
@@ -2902,6 +2903,7 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
             "Escolha uma tarefa e um modelo na opção 2 antes de iniciar a sessão.",
             estilo="yellow",
         )
+        _aguardar_enter(con)
         return "menu"
 
     try:
@@ -3672,8 +3674,21 @@ def _executar_hub(con: Console, cli: Any, estado: EstadoLocal) -> str:
             "Inicie uma sessão para ver endpoints, exemplos e ações de uso.",
             estilo="yellow",
         )
+        _aguardar_enter(con)
         return "menu"
     while True:
+        # Subações podem encerrar a sessão (idle timeout, queda do worker);
+        # reler evita oferecer chat/imagem contra uma API que já morreu.
+        estado = ler_estado_local()
+        if not estado.sessao_ativa:
+            _painel(
+                con,
+                "Sessão encerrada",
+                "A sessão não está mais ativa; voltando ao menu principal.",
+                estilo="yellow",
+            )
+            _aguardar_enter(con)
+            return "menu"
         cfg = _carregar_config(con)
         renderizar_cabecalho(con, estado, subtela=M.HUB_TITULO)
         _renderizar_hub_resumo(con, estado, cfg)
@@ -3727,7 +3742,7 @@ def _confirmar_saida_com_sessao(con: Console, estado: EstadoLocal) -> str:
     sim = obter_simbolos(con)
     inicio = M.formatar_data_ptbr(estado.sessao_criada_em)
     corpo = (
-        f"Sessão: {estado.sessao_nome}"
+        f"Sessão: {estado.sessao_nome or '(estado local ilegível)'}"
         + (f"\nInício: {inicio}" if inicio else "")
         + "\n\n"
         + M.SAIDA_AVISO
@@ -3755,6 +3770,19 @@ def _confirmar_saida_com_sessao(con: Console, estado: EstadoLocal) -> str:
         instruction=M.TECLAS_DETALHE,
     ).ask()
     return str(escolha or "cancelar")
+
+
+def _sair_com_sessao(con: Console, cli: Any, estado: EstadoLocal) -> bool:
+    """Decide se a TUI pode encerrar, confirmando quando há sessão pendente."""
+    if not estado.sessao_ativa and not estado.erro_estado:
+        return True
+    decisao = _confirmar_saida_com_sessao(con, estado)
+    if decisao == "cancelar":
+        return False
+    if decisao == "down":
+        _executar_down(con, cli, estado, ask_next=False)
+        return not ler_estado_local().sessao_ativa
+    return True
 
 
 def _executar_down(
@@ -3899,10 +3927,13 @@ def _rotulo_item_menu(
     aviso = ""
     if acao_id in ("selecionar_gpu", "selecionar_tarefa") and estado.sessao_ativa:
         aviso = " [requer encerrar sessão]"
-    elif acao_id in ("up", "selecionar_tarefa") and not estado.ambiente_configurado:
+    elif acao_id == "selecionar_tarefa" and not estado.ambiente_configurado:
         aviso = " [requer preparar ambiente]"
-    elif acao_id == "up" and not estado.perfil_id:
-        aviso = " [requer selecionar tarefa]"
+    elif acao_id == "up" and not estado.sessao_ativa:
+        if not estado.ambiente_configurado:
+            aviso = " [requer preparar ambiente]"
+        elif not estado.perfil_id:
+            aviso = " [requer selecionar tarefa]"
     elif acao_id in ("down", "chat", "imagem", "audio") and not estado.sessao_ativa:
         aviso = " [sem sessão ativa]"
     elif acao_id == "imagem" and estado.runtime != "image":
@@ -3960,7 +3991,7 @@ def _construir_escolhas_menu(estado: EstadoLocal, sim: Simbolos) -> tuple[list[A
                 disabled = "encerre a sessão ativa antes de trocar o modelo"
             elif not estado.ambiente_configurado:
                 disabled = "prepare o ambiente local primeiro"
-        elif acao_id == "up":
+        elif acao_id == "up" and not estado.sessao_ativa:
             if not estado.ambiente_configurado:
                 disabled = "prepare o ambiente local primeiro"
             elif not estado.perfil_id:
@@ -4050,18 +4081,11 @@ def mostrar_menu(cli: Any) -> None:
                     instruction=M.TECLAS_MENU,
                 ).ask()
                 if escolha is None:
-                    break
+                    escolha = "__sair__"
                 if escolha == "__sair__":
-                    if not estado.sessao_ativa and not estado.erro_estado:
+                    if _sair_com_sessao(console, cli, estado):
                         break
-                    decisao = _confirmar_saida_com_sessao(console, estado)
-                    if decisao == "cancelar":
-                        continue
-                    if decisao == "down":
-                        _executar_down(console, cli, estado, ask_next=False)
-                        if ler_estado_local().sessao_ativa:
-                            continue
-                    break
+                    continue
                 acao_id = str(escolha)
             else:
                 acao_id = proxima_acao
@@ -4073,8 +4097,11 @@ def mostrar_menu(cli: Any) -> None:
             erros_consecutivos = 0
         except (KeyboardInterrupt, typer.Abort):
             console.print()
-            console.print(_erro("cancelado"), style="yellow")
-            break
+            if _sair_com_sessao(console, cli, ler_estado_local()):
+                console.print(_erro("cancelado"), style="yellow")
+                break
+            proxima_acao = None
+            continue
         except _ErroEtapa as exc:
             _renderizar_erro(
                 console,

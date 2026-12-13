@@ -141,6 +141,106 @@ def test_menu_nao_sai_silenciosamente_com_sessao_ativa(monkeypatch, isolated_hom
     assert "uv run byom down" in saida
 
 
+def test_ctrl_c_no_menu_confirma_saida_com_sessao_ativa(monkeypatch, isolated_home):
+    _sessao("qwen3.8-27b-32k", "A100")
+    _roteirizar(monkeypatch, [None, "sair"])
+    rec = tui.criar_console(width=100, height=40, record=True)
+    monkeypatch.setattr(tui, "console", rec)
+
+    tui.mostrar_menu(cli)
+
+    saida = rec.export_text(clear=False)
+    assert "A sessão continua ativa" in saida
+    assert "byom-abc12345" in saida
+
+
+def test_item_3_abre_hub_sem_perfil_quando_a_sessao_esta_ativa():
+    estado = tui.EstadoLocal(
+        config_existe=True,
+        chave_ssh_existe=True,
+        ambiente_configurado=True,
+        perfil_id="",
+        perfil_nome="",
+        gpu_id="",
+        gpu_rotulo="",
+        sessao_ativa=True,
+        sessao_nome="byom-abc12345",
+        sessao_criada_em="",
+    )
+    rec = tui.criar_console(width=100, height=40, record=True)
+
+    escolhas, _ = tui._construir_escolhas_menu(estado, tui.obter_simbolos(rec))
+    item = next(choice for choice in escolhas if getattr(choice, "value", None) == "up")
+
+    assert item.disabled is None
+    assert "[requer selecionar tarefa]" not in item.title
+
+
+def test_hub_volta_ao_menu_quando_a_sessao_termina_em_uma_subacao(
+    monkeypatch, isolated_home
+):
+    _sessao("qwen3.8-27b-32k", "A100")
+    esperas: list[bool] = []
+    monkeypatch.setattr(tui, "_aguardar_enter", lambda con: esperas.append(True))
+    _roteirizar(monkeypatch, ["status"])
+
+    def despacha_e_encerra(_con, _cli, _acao):
+        config.clear_state()
+        return "acao:hub"
+
+    monkeypatch.setattr(tui, "_despachar_acao", despacha_e_encerra)
+    rec = tui.criar_console(width=100, height=40, record=True)
+
+    assert tui._executar_hub(rec, cli, tui.ler_estado_local()) == "menu"
+    assert "Sessão encerrada" in rec.export_text(clear=False)
+    assert esperas == [True]
+
+
+def test_selecionar_tarefa_sem_ambiente_aguarda_antes_de_voltar(
+    monkeypatch, isolated_home
+):
+    esperas: list[bool] = []
+    monkeypatch.setattr(tui, "_aguardar_enter", lambda con: esperas.append(True))
+    rec = tui.criar_console(width=100, height=40, record=True)
+
+    assert tui._executar_selecionar_tarefa(rec, tui.ler_estado_local()) == "menu"
+    assert esperas == [True]
+
+
+def test_tela_up_sem_perfil_aguarda_antes_de_voltar(monkeypatch, isolated_home):
+    cfg = config.Config()
+    cfg.ssh_key_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.ssh_key_path.write_text("PRIVATE", encoding="utf-8")
+    config.save_config(cfg)
+    esperas: list[bool] = []
+    monkeypatch.setattr(tui, "_aguardar_enter", lambda con: esperas.append(True))
+    rec = tui.criar_console(width=100, height=40, record=True)
+
+    assert tui._executar_up(rec, cli, tui.ler_estado_local()) == "menu"
+    assert esperas == [True]
+
+
+def test_aviso_de_saida_sem_nome_mostra_estado_ilegivel(monkeypatch):
+    _roteirizar(monkeypatch, ["sair"])
+    estado = tui.EstadoLocal(
+        config_existe=True,
+        chave_ssh_existe=False,
+        ambiente_configurado=False,
+        perfil_id="",
+        perfil_nome="",
+        gpu_id="",
+        gpu_rotulo="",
+        sessao_ativa=False,
+        sessao_nome="",
+        sessao_criada_em="",
+        erro_estado="state.json inválido",
+    )
+    rec = tui.criar_console(width=100, height=40, record=True)
+
+    assert tui._confirmar_saida_com_sessao(rec, estado) == "sair"
+    assert "(estado local ilegível)" in rec.export_text(clear=False)
+
+
 def test_aviso_de_saida_cita_sessao_e_byom_down(monkeypatch):
     _sessao("qwen3.8-27b-32k", "A100")
     _roteirizar(monkeypatch, ["sair"])
