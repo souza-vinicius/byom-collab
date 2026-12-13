@@ -90,10 +90,10 @@ def _tree(
     revision: str,
     *,
     timeout: float = DEFAULT_TIMEOUT_S,
-    fetch: Callable[[str, float], list[str]] | None = None,
+    fetch: Callable[[str, str, float], list[str]] | None = None,
 ) -> list[str]:
     if fetch is not None:
-        return fetch(repo, timeout)
+        return fetch(repo, revision, timeout)
     url = HF_API.format(repo=repo, revision=revision)
     request = urllib.request.Request(
         url, headers={"User-Agent": "byom-preflight/0.1"}
@@ -159,12 +159,13 @@ def check_profile(
     profile: config.Profile,
     *,
     timeout: float = DEFAULT_TIMEOUT_S,
-    fetch: Callable[[str, float], list[str]] | None = None,
+    fetch: Callable[[str, str, float], list[str]] | None = None,
 ) -> None:
     """Valide todos os padrões do perfil; levanta se algum não existir.
 
-    `fetch` é injetável nos testes: recebe (repo, timeout) e devolve a lista de
-    caminhos. Erros de rede são `PreflightUnavailable`, não `PreflightError`.
+    `fetch` é injetável nos testes: recebe (repo, revision, timeout) e devolve a
+    lista de caminhos. Erros de rede são `PreflightUnavailable`, não
+    `PreflightError`.
     """
     specs = collect_specs(profile)
     trees: dict[tuple[str, str], list[str]] = {}

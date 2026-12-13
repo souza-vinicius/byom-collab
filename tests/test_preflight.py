@@ -4,11 +4,21 @@ from __future__ import annotations
 
 import json
 import urllib.error
+from pathlib import Path
 
 import pytest
 import typer
 
 from byom import cli, config, preflight
+
+HF_FILES = {
+    repo: [item["path"] for item in entries]
+    for repo, entries in json.loads(
+        (Path(__file__).resolve().parent / "fixtures" / "hf_files.json").read_text(
+            encoding="utf-8"
+        )
+    )["repos"].items()
+}
 
 
 def _qwen4_profile():
@@ -32,10 +42,11 @@ def test_collect_specs_inclui_shards_mmproj_e_revisao():
 def test_check_profile_consulta_a_revisao_fixada_e_passa():
     profile = _qwen4_profile()
     repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+    revision = profile.revision_for(repo)
     chamadas = []
 
-    def fetch(nome, timeout):
-        chamadas.append((nome, timeout))
+    def fetch(nome, revisao, timeout):
+        chamadas.append((nome, revisao, timeout))
         assert nome == repo
         return [
             "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
@@ -45,13 +56,14 @@ def test_check_profile_consulta_a_revisao_fixada_e_passa():
 
     preflight.check_profile(profile, fetch=fetch)
 
-    assert chamadas == [(repo, preflight.DEFAULT_TIMEOUT_S)]
+    assert chamadas == [(repo, revision, preflight.DEFAULT_TIMEOUT_S)]
+    assert revision != "main"
 
 
 def test_check_profile_lista_arquivos_quando_o_padrao_sumiu():
     profile = _qwen4_profile()
 
-    def fetch(_nome, _timeout):
+    def fetch(_nome, _revisao, _timeout):
         return [
             "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
             "mmproj-Qwen4-35B-A3B-BF16.gguf",
@@ -70,7 +82,7 @@ def test_check_profile_lista_arquivos_quando_o_padrao_sumiu():
 def test_check_profile_propaga_hf_indisponivel():
     profile = _qwen4_profile()
 
-    def fetch(_nome, _timeout):
+    def fetch(_nome, _revisao, _timeout):
         raise preflight.PreflightUnavailable("timeout de teste")
 
     with pytest.raises(preflight.PreflightUnavailable, match="timeout de teste"):
@@ -88,6 +100,23 @@ def test_perfil_de_imagem_valida_todos_os_repos_e_revisoes():
     }
     for repo in specs:
         assert profile.revision_for(repo) != "main"
+
+
+def test_check_profile_de_imagem_repassa_a_revisao_de_cada_repo():
+    profile = config.load_profile("qwen-image-2.1-q4km")
+    chamadas: list[tuple[str, str]] = []
+
+    def fetch(repo, revision, timeout):
+        chamadas.append((repo, revision))
+        return HF_FILES[repo]
+
+    preflight.check_profile(profile, fetch=fetch)
+
+    revisoes = dict(chamadas)
+    assert set(revisoes) == set(preflight.collect_specs(profile))
+    for repo, revision in revisoes.items():
+        assert revision == profile.revision_for(repo)
+        assert revision != "main"
 
 
 def test_cli_aborta_quando_o_repo_mudou(monkeypatch):
@@ -128,12 +157,13 @@ def test_perfil_vllm_valida_repo_e_revisao_mesmo_sem_padroes():
 
     chamadas = []
 
-    def fetch(nome, timeout):
-        chamadas.append(nome)
+    def fetch(nome, revisao, timeout):
+        chamadas.append((nome, revisao))
+        assert revisao == profile.revision_for(repo)
         return []
 
     preflight.check_profile(profile, fetch=fetch)
-    assert chamadas == [repo]
+    assert chamadas == [(repo, profile.revision_for(repo))]
 
 
 def test_tree_401_e_inconclusivo_para_nao_bloquear_repo_com_token(monkeypatch):
