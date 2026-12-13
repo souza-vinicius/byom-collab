@@ -257,6 +257,14 @@ export const byomApi = {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
+  pickWorkspace: () =>
+    apiFetch<{ path: string | null; cancelled: boolean }>("/api/workspace/pick", {
+      method: "POST",
+    }),
+  clearWorkspace: () =>
+    apiFetch<{ path: null }>("/api/workspace", {
+      method: "DELETE",
+    }),
   getWorkspaceTree: (path = ".") =>
     apiFetch<WorkspaceTree>(`/api/workspace/tree?path=${encodeURIComponent(path)}`),
 
@@ -318,4 +326,13 @@ export const byomApi = {
     const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
     return apiFetch<{ artifacts: Artifact[] }>(`/api/artifacts${qs}`);
   },
+  openArtifactsFolder: (kind: "all" | "image" | "audio" = "all") =>
+    apiFetch<{ opened: string }>("/api/artifacts/open-folder", {
+      method: "POST",
+      body: JSON.stringify({ kind }),
+    }),
+  revealArtifact: (artifactId: string) =>
+    apiFetch<{ opened: string }>(`/api/artifacts/${encodeURIComponent(artifactId)}/reveal`, {
+      method: "POST",
+    }),
 };

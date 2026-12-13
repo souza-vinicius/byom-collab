@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,11 +8,11 @@ import {
   RotateCcw,
   Star,
 } from "lucide-react";
-import { byomApi, streamSse } from "../api/client";
+import { byomApi } from "../api/client";
+import { type ColabUpController, useColabSessionUp } from "../hooks/useColabSessionUp";
 import type {
   CatalogModel,
   GpuInfo,
-  SessionEventItem,
   SessionSnapshot,
   TaskInfo,
 } from "../api/types";
@@ -21,6 +21,7 @@ interface ColabSessionViewProps {
   session: SessionSnapshot | null;
   onRefreshSession: (probeColab?: boolean) => Promise<void>;
   onOpenEnvironment?: () => void;
+  upController?: ColabUpController;
 }
 
 const UP_STEPS = [
@@ -28,13 +29,14 @@ const UP_STEPS = [
   { key: "2/5", label: "Preparar" },
   { key: "3/5", label: "Alocar GPU" },
   { key: "4/5", label: "Bootstrap" },
-  { key: "5/5", label: "Túnel & Ready" },
+  { key: "5/5", label: "Túnel e pronto" },
 ];
 
 export function ColabSessionView({
   session,
   onRefreshSession,
   onOpenEnvironment,
+  upController,
 }: ColabSessionViewProps) {
   const [tasks, setTasks] = useState<TaskInfo[]>([]);
   const [gpus, setGpus] = useState<GpuInfo[]>([]);
@@ -45,11 +47,18 @@ export function ColabSessionView({
   const [selectedFamily, setSelectedFamily] = useState<string>("Todas");
   const [selectedKey, setSelectedKey] = useState<string>("");
 
-  const [upRunning, setUpRunning] = useState(false);
-  const [upStep, setUpStep] = useState<string | null>(null);
-  const [upLogs, setUpLogs] = useState<string[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const logPreRef = useRef<HTMLPreElement | null>(null);
+
+  const fallbackUp = useColabSessionUp(session, onRefreshSession, !upController);
+  const up = upController ?? fallbackUp;
+
+  useEffect(() => {
+    if (logPreRef.current) {
+      logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
+    }
+  }, [up.logs.length]);
 
   useEffect(() => {
     void byomApi.getTasks().then((res) => setTasks(res.tasks));
@@ -109,6 +118,7 @@ export function ColabSessionView({
   const handleApplyProfile = async (profileId: string) => {
     setErrorMessage(null);
     setStatusMessage(null);
+    up.clearFeedback();
     try {
       const res = await byomApi.configureSession(profileId);
       setStatusMessage(`Perfil aplicado: ${res.profile_name} (${res.profile_id}).`);
@@ -122,43 +132,13 @@ export function ColabSessionView({
   const handleStartUp = async (force: boolean) => {
     setErrorMessage(null);
     setStatusMessage(null);
-    setUpLogs([]);
-    setUpStep("1/5");
-    setUpRunning(true);
-    try {
-      const job = await byomApi.startSessionUp(force);
-      await streamSse(`/api/session/jobs/${job.job_id}/events`, {
-        onEvent: (ev) => {
-          const item = ev.data as unknown as SessionEventItem & {
-            message?: string;
-            step?: string;
-            session?: string;
-          };
-          if (ev.event === "done") {
-            setUpStep("5/5");
-            setUpLogs((prev) => [...prev, `Sessão pronta: ${String(ev.data.session ?? "")}`]);
-            setStatusMessage("Sessão do Colab pronta para uso.");
-            return;
-          }
-          if (ev.event === "error") {
-            setErrorMessage(String(ev.data.message ?? "Falha ao iniciar sessão."));
-            return;
-          }
-          if (item.step) setUpStep(item.step);
-          if (item.message) setUpLogs((prev) => [...prev.slice(-120), item.message]);
-        },
-      });
-      await onRefreshSession(true);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Falha ao iniciar sessão.");
-    } finally {
-      setUpRunning(false);
-    }
+    await up.start(force);
   };
 
   const handleStopDown = async () => {
     setErrorMessage(null);
     setStatusMessage(null);
+    up.clearFeedback();
     try {
       const res = await byomApi.stopSessionDown();
       setStatusMessage(
@@ -175,47 +155,62 @@ export function ColabSessionView({
   const worker = (session?.daemon?.worker ?? null) as Record<string, unknown> | null;
   const tunnel = (session?.daemon?.tunnel ?? null) as Record<string, unknown> | null;
   const watchdog = (session?.daemon?.watchdog ?? null) as Record<string, unknown> | null;
+  const activeStepIdx = UP_STEPS.findIndex((s) => s.key === up.step);
+  const activeStatus = statusMessage ?? up.statusMessage;
+  const activeError = errorMessage ?? up.errorMessage;
+  const vramRatio =
+    selectedModel && selectedModel.available_gib > 0
+      ? Math.min(100, Math.round((selectedModel.required_gib / selectedModel.available_gib) * 100))
+      : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* Telemetria e controle da sessão */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-100">Sessão Colab & Proxy</h2>
-            <p className="text-xs text-slate-400">
-              Perfil ativo:{" "}
-              <span className="font-mono text-sky-300">
-                {session?.cfg.profile || session?.cfg.served_model_name || "padrão"}
-              </span>{" "}
-              · Runtime: <span className="font-mono text-slate-200">{session?.cfg.runtime}</span> ·
-              GPU declarada: <span className="font-mono text-slate-200">{session?.cfg.gpu}</span>
-            </p>
+            <h1 className="text-lg font-semibold tracking-tight text-ink">Sessão Colab</h1>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-secondary">
+              <span>
+                Perfil:{" "}
+                <code className="font-mono font-medium text-accent-ink">
+                  {session?.cfg.profile || session?.cfg.served_model_name || "padrão"}
+                </code>
+              </span>
+              <span>
+                Runtime:{" "}
+                <code className="font-mono font-medium text-ink">{session?.cfg.runtime}</code>
+              </span>
+              <span>
+                GPU declarada:{" "}
+                <code className="font-mono font-medium text-ink">{session?.cfg.gpu}</code>
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void onRefreshSession(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-sunken"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Sondar Colab
             </button>
             <button
               type="button"
-              disabled={upRunning}
+              disabled={up.running}
               onClick={() => void handleStartUp(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-ok px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
               Iniciar sessão
             </button>
             <button
               type="button"
-              disabled={upRunning}
+              disabled={up.running}
               onClick={() => void handleStartUp(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md border border-warn-border bg-warn-bg px-3 py-1.5 text-xs font-medium text-warn transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Forçar reinício
@@ -223,7 +218,7 @@ export function ColabSessionView({
             <button
               type="button"
               onClick={() => void handleStopDown()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+              className="inline-flex items-center gap-1.5 rounded-md bg-danger px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90"
             >
               <PowerOff className="h-3.5 w-3.5" />
               Encerrar sessão
@@ -231,24 +226,26 @@ export function ColabSessionView({
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <TelemetryCard
+        {/* Faixa horizontal de telemetria */}
+        <div className="grid grid-cols-1 divide-y divide-line rounded-lg border border-line bg-raised sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
+          <TelemetryCell
             label="Worker"
             value={String(worker?.state ?? "parado")}
             sub={session?.state ? `Sessão ${session.state.session}` : "Sem estado ativo"}
           />
-          <TelemetryCard
+          <TelemetryCell
             label="Túnel SSH"
             value={String(tunnel?.state ?? "inativo")}
             sub={session?.endpoints.base_url ?? ""}
+            monoSub
           />
-          <TelemetryCard
+          <TelemetryCell
             label="Watchdog"
             value={String(watchdog?.state ?? "inativo")}
             sub={session?.colab_hardware ? `Hardware: ${session.colab_hardware}` : "GPU não sondada"}
           />
-          <TelemetryCard
-            label="Uso / Idle"
+          <TelemetryCell
+            label="Uso e ociosidade"
             value={
               typeof worker?.idle_s === "number" ? `${Math.round(worker.idle_s)}s ocioso` : "—"
             }
@@ -257,78 +254,85 @@ export function ColabSessionView({
         </div>
 
         {session && session.orphans.length > 0 && (
-          <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200">
+          <div className="rounded-lg border border-warn-border border-l-4 border-l-warn bg-warn-bg p-3 text-xs text-warn">
             <div className="mb-1 flex items-center gap-1.5 font-semibold">
-              <AlertTriangle className="h-4 w-4 text-amber-400" />
+              <AlertTriangle className="h-4 w-4 shrink-0" />
               [?] Sessões órfãs detectadas no Colab ({session.orphans.length})
             </div>
-            <ul className="space-y-0.5 font-mono text-[11px]">
+            <ul className="space-y-0.5 font-mono text-[11px] text-ink">
               {session.orphans.map((o, i) => (
                 <li key={i}>
-                  {o.name || o.endpoint} · {o.hardware} · {o.state}
+                  {o.name || o.endpoint} / {o.hardware} / {o.state}
                 </li>
               ))}
             </ul>
           </div>
         )}
 
-        {(upRunning || upLogs.length > 0) && (
-          <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              {UP_STEPS.map((st, idx) => {
-                const activeIdx = UP_STEPS.findIndex((s) => s.key === upStep);
-                const passed = activeIdx >= idx;
-                return (
-                  <span
-                    key={st.key}
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                      passed
-                        ? "bg-sky-600/30 text-sky-200 border border-sky-500/40"
-                        : "bg-slate-900 text-slate-500 border border-slate-800"
-                    }`}
-                  >
-                    {idx + 1}. {st.label}
-                  </span>
-                );
-              })}
+        {(up.running || up.logs.length > 0) && (
+          <div className="overflow-hidden rounded-lg border border-line bg-code">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-code-header px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {UP_STEPS.map((st, idx) => {
+                  const passed = activeStepIdx >= idx;
+                  return (
+                    <span
+                      key={st.key}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-[11px] font-medium ${
+                        passed
+                          ? "border-accent/40 bg-accent-soft text-accent-ink"
+                          : "border-line bg-raised text-ink-muted"
+                      }`}
+                    >
+                      <span className="font-mono">{idx + 1}.</span>
+                      <span>{st.label}</span>
+                    </span>
+                  );
+                })}
+              </div>
             </div>
-            <pre className="max-h-40 overflow-auto font-mono text-[11px] text-slate-300">
-              {upLogs.join("\n") || "Aguardando eventos..."}
+            <pre
+              ref={logPreRef}
+              className="max-h-44 overflow-auto p-3.5 font-mono text-[11px] leading-relaxed text-code-ink"
+            >
+              {up.logs.join("\n") || "Aguardando eventos..."}
             </pre>
           </div>
         )}
 
-        {statusMessage && (
-          <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
-            {statusMessage}
+        {activeStatus && (
+          <div className="rounded-lg border border-ok-border bg-ok-bg px-3.5 py-2 text-xs font-medium text-ok">
+            {activeStatus}
           </div>
         )}
-        {errorMessage && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
-            <span>{errorMessage}</span>
-            {onOpenEnvironment &&
-              /(ssh|chave|ambiente)/i.test(errorMessage) && (
-                <button
-                  type="button"
-                  onClick={onOpenEnvironment}
-                  className="shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-100 hover:bg-amber-500/30"
-                >
-                  Corrigir em Ambiente &amp; Integrações
-                </button>
-              )}
+        {activeError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger">
+            <span>{activeError}</span>
+            {onOpenEnvironment && /(ssh|chave|ambiente)/i.test(activeError) && (
+              <button
+                type="button"
+                onClick={onOpenEnvironment}
+                className="shrink-0 rounded-md border border-warn-border bg-warn-bg px-2.5 py-1 text-xs font-semibold text-warn hover:opacity-90"
+              >
+                Corrigir em Ambiente &amp; Integrações
+              </button>
+            )}
           </div>
         )}
       </section>
 
-      {/* Fluxo guiado Tarefa -> GPU -> Família -> Modelo -> Detalhes */}
-      <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-        <h3 className="text-sm font-semibold text-slate-100">
-          Catálogo guiado: Tarefa → GPU → Família → Modelo → Detalhes
-        </h3>
+      {/* Catálogo guiado de modelos */}
+      <section className="space-y-5 border-t border-line pt-6">
+        <div>
+          <h2 className="text-base font-semibold tracking-tight text-ink">Catálogo de modelos</h2>
+          <p className="mt-0.5 text-xs text-ink-secondary">
+            Escolha a tarefa, a GPU do Colab e a quantização compatível com o orçamento de memória.
+          </p>
+        </div>
 
         {/* 1. Tarefas */}
         <div>
-          <div className="mb-2 text-xs font-medium text-slate-400">1. Selecionar tarefa</div>
+          <div className="mb-2 text-xs font-semibold text-ink-secondary">1. Selecionar tarefa</div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
             {tasks.map((task) => {
               const selected = task.id === selectedTask;
@@ -339,16 +343,16 @@ export function ColabSessionView({
                   disabled={!task.disponivel}
                   onClick={() => setSelectedTask(task.id)}
                   title={!task.disponivel ? task.motivo : task.descricao}
-                  className={`rounded-xl border p-3 text-left transition ${
+                  className={`rounded-lg border p-3 text-left transition-colors ${
                     !task.disponivel
-                      ? "cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50"
+                      ? "cursor-not-allowed border-line bg-panel opacity-50"
                       : selected
-                        ? "border-sky-500 bg-sky-500/15"
-                        : "border-slate-800 bg-slate-950/70 hover:border-slate-600"
+                        ? "border-accent bg-accent-soft text-accent-ink"
+                        : "border-line bg-raised hover:border-line-strong"
                   }`}
                 >
-                  <div className="text-xs font-semibold text-slate-100">{task.titulo}</div>
-                  <div className="mt-1 text-[11px] text-slate-400">
+                  <div className="text-xs font-semibold text-ink">{task.titulo}</div>
+                  <div className="mt-1 text-[11px] leading-snug text-ink-secondary">
                     {task.disponivel ? task.descricao : task.motivo}
                   </div>
                 </button>
@@ -359,7 +363,7 @@ export function ColabSessionView({
 
         {/* 2. GPUs */}
         <div>
-          <div className="mb-2 text-xs font-medium text-slate-400">2. Selecionar GPU</div>
+          <div className="mb-2 text-xs font-semibold text-ink-secondary">2. Selecionar GPU</div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {gpus.map((gpu) => {
               const selected = gpu.id === selectedGpu;
@@ -368,19 +372,19 @@ export function ColabSessionView({
                   key={gpu.id}
                   type="button"
                   onClick={() => setSelectedGpu(gpu.id)}
-                  className={`rounded-xl border p-3 text-left transition ${
+                  className={`rounded-lg border p-3 text-left transition-colors ${
                     selected
-                      ? "border-sky-500 bg-sky-500/15"
-                      : "border-slate-800 bg-slate-950/70 hover:border-slate-600"
+                      ? "border-accent bg-accent-soft"
+                      : "border-line bg-raised hover:border-line-strong"
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-100">{gpu.label}</span>
-                    <span className="font-mono text-[11px] text-sky-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-ink">{gpu.label}</span>
+                    <span className="font-mono text-[11px] font-medium tabular-nums text-accent">
                       {gpu.vram_gib} GiB
                     </span>
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-400">
+                  <div className="mt-1 text-[11px] text-ink-secondary">
                     {gpu.compatible_count} variantes compatíveis
                   </div>
                 </button>
@@ -389,12 +393,12 @@ export function ColabSessionView({
           </div>
         </div>
 
-        {/* 3 & 4. Família e Modelos */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div className="space-y-3 lg:col-span-2">
+        {/* 3 & 4. Família + Lista contínua e 5. Detalhes */}
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="space-y-3 lg:col-span-7 xl:col-span-8">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-medium text-slate-400">
-                3. Família & 4. Modelos ({filteredModels.length})
+              <div className="text-xs font-semibold text-ink-secondary">
+                3. Família e modelos ({filteredModels.length})
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {families.map((fam) => (
@@ -402,10 +406,10 @@ export function ColabSessionView({
                     key={fam}
                     type="button"
                     onClick={() => setSelectedFamily(fam)}
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       selectedFamily === fam
-                        ? "bg-sky-600 text-white"
-                        : "border border-slate-700 text-slate-300 hover:bg-slate-800"
+                        ? "bg-accent text-white"
+                        : "border border-line bg-raised text-ink-secondary hover:border-line-strong hover:text-ink"
                     }`}
                   >
                     {fam}
@@ -414,124 +418,160 @@ export function ColabSessionView({
               </div>
             </div>
 
-            <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+            <div className="max-h-[440px] divide-y divide-line overflow-y-auto rounded-lg border border-line bg-raised">
               {filteredModels.map((m) => {
                 const key = modelKey(m);
                 const isSelected = selectedModel ? modelKey(selectedModel) === key : false;
                 return (
-                  <button
+                  <div
                     key={key}
-                    type="button"
-                    onClick={() => setSelectedKey(key)}
-                    className={`flex w-full items-start justify-between gap-3 rounded-xl border p-3 text-left transition ${
+                    className={`border-l-2 transition-colors ${
                       isSelected
-                        ? "border-sky-500 bg-sky-500/15"
-                        : "border-slate-800 bg-slate-950/70 hover:border-slate-600"
+                        ? "border-l-accent bg-accent-soft/75"
+                        : "border-l-transparent hover:bg-panel"
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {m.recommended && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                            <Star className="h-3 w-3 fill-current" />
-                            Recomendado
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedKey(key)}
+                      className="flex w-full items-start justify-between gap-3 px-3.5 py-3 text-left"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {m.recommended && (
+                            <span className="inline-flex items-center gap-1 rounded bg-warn-bg px-1.5 py-0.5 text-[10px] font-semibold text-warn">
+                              <Star className="h-3 w-3 fill-current" />
+                              Recomendado
+                            </span>
+                          )}
+                          {m.active && (
+                            <span className="inline-flex items-center gap-1 rounded bg-ok-bg px-1.5 py-0.5 text-[10px] font-semibold text-ok">
+                              <CheckCircle2 className="h-3 w-3" />
+                              Ativo
+                            </span>
+                          )}
+                          <span className="text-xs font-semibold text-ink">{m.model_name}</span>
+                          <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">
+                            {m.variant_label}
                           </span>
-                        )}
-                        {m.active && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                            <CheckCircle2 className="h-3 w-3" />
-                            Ativo
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-secondary">
+                          <span>{m.provider}</span>
+                          <span className="font-mono text-ink-muted">{m.runtime}</span>
+                          <span className="tabular-nums">
+                            {m.context_served > 1
+                              ? `${m.context_served.toLocaleString("pt-BR")} tokens`
+                              : "mídia"}
                           </span>
-                        )}
-                        <span className="text-xs font-semibold text-slate-100">
-                          {m.model_name}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-400">
-                          [{m.variant_label}]
-                        </span>
+                        </div>
                       </div>
-                      <div className="mt-1 text-[11px] text-slate-400">
-                        {m.provider} · runtime <span className="font-mono">{m.runtime}</span> ·
-                        contexto{" "}
-                        {m.context_served > 1 ? `${m.context_served.toLocaleString("pt-BR")} tok` : "mídia"}
+                      <div className="shrink-0 text-right font-mono text-[11px] font-medium tabular-nums text-accent">
+                        {m.required_gib.toFixed(1)} GiB
                       </div>
-                    </div>
-                    <div className="shrink-0 text-right font-mono text-[11px] text-sky-300">
-                      {m.required_gib.toFixed(1)} GiB
-                    </div>
-                  </button>
+                    </button>
+
+                    {isSelected && (
+                      <div className="flex items-center justify-end px-3.5 pt-0.5 pb-3">
+                        <button
+                          type="button"
+                          disabled={!m.profile_id}
+                          onClick={() => void handleApplyProfile(m.profile_id)}
+                          className="inline-flex w-full items-center justify-center rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                        >
+                          {m.profile_id
+                            ? `Aplicar perfil (${m.profile_id})`
+                            : "Sem perfil .toml configurável"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
+              {filteredModels.length === 0 && (
+                <div className="p-6 text-center text-xs text-ink-muted">
+                  Nenhuma variante compatível para este filtro.
+                </div>
+              )}
             </div>
           </div>
 
-          {/* 5. Detalhes */}
-          <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-4">
-            <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              5. Detalhes da variante
-            </div>
-            {selectedModel ? (
-              <div className="space-y-2.5 text-xs">
-                <div className="text-sm font-semibold text-slate-100">
-                  {selectedModel.model_name}
-                </div>
-                <dl className="space-y-1.5 text-[11px]">
-                  <DetailRow label="Perfil" value={selectedModel.profile_id} mono />
-                  <DetailRow label="Provedor" value={selectedModel.provider} />
-                  {selectedModel.package_owner && (
-                    <DetailRow label="Empacotador" value={selectedModel.package_owner} />
-                  )}
-                  <DetailRow label="Runtime" value={selectedModel.runtime} mono />
-                  <DetailRow
-                    label="VRAM estimada"
-                    value={`${selectedModel.required_gib.toFixed(2)} / ${selectedModel.available_gib.toFixed(1)} GiB`}
-                    mono
-                  />
-                  {selectedModel.context_served > 1 && (
-                    <DetailRow
-                      label="Contexto (doc × servido)"
-                      value={`${selectedModel.context_doc.toLocaleString("pt-BR")} × ${selectedModel.context_served.toLocaleString("pt-BR")}`}
-                      mono
-                    />
-                  )}
-                  {selectedModel.context_reason && (
-                    <DetailRow label="Motivo da janela" value={selectedModel.context_reason} />
-                  )}
-                  <DetailRow
-                    label="Visão / edição"
-                    value={selectedModel.supports_vision ? "Suportada" : "Não"}
-                  />
-                  {selectedModel.reasoning_effort && (
-                    <DetailRow
-                      label="Reasoning effort"
-                      value={selectedModel.reasoning_effort}
-                      mono
-                    />
-                  )}
-                </dl>
-
-                {selectedModel.notes.length > 0 && (
-                  <ul className="list-disc space-y-1 pl-4 text-[11px] text-slate-400">
-                    {selectedModel.notes.map((n, idx) => (
-                      <li key={idx}>{n}</li>
-                    ))}
-                  </ul>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!selectedModel.profile_id}
-                  onClick={() => void handleApplyProfile(selectedModel.profile_id)}
-                  className="mt-3 w-full rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {selectedModel.profile_id
-                    ? `Aplicar perfil (${selectedModel.profile_id})`
-                    : "Sem perfil .toml configurável"}
-                </button>
+          {/* 5. Folha de detalhes da variante */}
+          <div className="lg:col-span-5 xl:col-span-4">
+            <div className="rounded-lg border border-line bg-raised p-4 lg:sticky lg:top-6">
+              <div className="mb-3 text-xs font-semibold text-ink-secondary">
+                Detalhes da variante
               </div>
-            ) : (
-              <p className="text-xs text-slate-500">Nenhuma variante compatível para este filtro.</p>
-            )}
+              {selectedModel ? (
+                <div className="space-y-3.5 text-xs">
+                  <div>
+                    <div className="text-sm font-semibold text-ink">{selectedModel.model_name}</div>
+                    <div className="font-mono text-[11px] text-ink-secondary">
+                      {selectedModel.variant_label}
+                    </div>
+                  </div>
+
+                  {/* Medidor de orçamento de VRAM */}
+                  <div className="rounded-md border border-line bg-panel p-2.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                      <span className="text-ink-secondary">Orçamento de VRAM</span>
+                      <span className="font-mono font-medium tabular-nums text-ink">
+                        {selectedModel.required_gib.toFixed(2)} /{" "}
+                        {selectedModel.available_gib.toFixed(1)} GiB ({vramRatio}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-sunken">
+                      <div
+                        className={`h-full ${vramRatio > 88 ? "bg-warn" : "bg-accent"}`}
+                        style={{ width: `${vramRatio}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <dl className="space-y-1.5 text-[11px]">
+                    <DetailRow label="Perfil" value={selectedModel.profile_id} mono />
+                    <DetailRow label="Provedor" value={selectedModel.provider} />
+                    {selectedModel.package_owner && (
+                      <DetailRow label="Empacotador" value={selectedModel.package_owner} />
+                    )}
+                    <DetailRow label="Runtime" value={selectedModel.runtime} mono />
+                    {selectedModel.context_served > 1 && (
+                      <DetailRow
+                        label="Contexto (doc / servido)"
+                        value={`${selectedModel.context_doc.toLocaleString("pt-BR")} / ${selectedModel.context_served.toLocaleString("pt-BR")}`}
+                        mono
+                      />
+                    )}
+                    {selectedModel.context_reason && (
+                      <DetailRow label="Motivo da janela" value={selectedModel.context_reason} />
+                    )}
+                    <DetailRow
+                      label="Visão e edição"
+                      value={selectedModel.supports_vision ? "Suportada" : "Não"}
+                    />
+                    {selectedModel.reasoning_effort && (
+                      <DetailRow
+                        label="Reasoning effort"
+                        value={selectedModel.reasoning_effort}
+                        mono
+                      />
+                    )}
+                  </dl>
+
+                  {selectedModel.notes.length > 0 && (
+                    <ul className="list-disc space-y-1 border-t border-line pt-2.5 pl-4 text-[11px] text-ink-secondary">
+                      {selectedModel.notes.map((n, idx) => (
+                        <li key={idx}>{n}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-ink-muted">
+                  Nenhuma variante compatível para este filtro.
+                </p>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -539,21 +579,45 @@ export function ColabSessionView({
   );
 }
 
-function TelemetryCard({ label, value, sub }: { label: string; value: string; sub: string }) {
+function TelemetryCell({
+  label,
+  value,
+  sub,
+  monoSub = false,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  monoSub?: boolean;
+}) {
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
-      <div className="text-[11px] text-slate-400">{label}</div>
-      <div className="mt-0.5 text-sm font-semibold text-slate-100">{value}</div>
-      {sub && <div className="mt-0.5 truncate text-[11px] text-slate-500">{sub}</div>}
+    <div className="px-4 py-3">
+      <div className="text-[11px] font-medium text-ink-secondary">{label}</div>
+      <div className="mt-0.5 text-sm font-semibold text-ink">{value}</div>
+      {sub && (
+        <div
+          className={`mt-0.5 truncate text-[11px] text-ink-muted ${monoSub ? "font-mono" : ""}`}
+        >
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
 
-function DetailRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+function DetailRow({
+  label,
+  value,
+  mono = false,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+}) {
   return (
-    <div className="flex justify-between gap-2 border-b border-slate-900 pb-1">
-      <dt className="text-slate-400">{label}</dt>
-      <dd className={`text-right text-slate-200 ${mono ? "font-mono" : ""}`}>{value}</dd>
+    <div className="flex justify-between gap-3 border-b border-line pb-1.5 last:border-b-0">
+      <dt className="text-ink-secondary">{label}</dt>
+      <dd className={`text-right text-ink ${mono ? "font-mono" : ""}`}>{value}</dd>
     </div>
   );
 }

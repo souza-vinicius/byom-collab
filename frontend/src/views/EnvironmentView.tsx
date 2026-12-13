@@ -90,9 +90,7 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
     setManualSnippet(null);
     try {
       const res = await byomApi.syncHarness(target);
-      setNotice(
-        `${target} configurado em ${res.path} (modelo padrão: ${res.model}).`,
-      );
+      setNotice(`${target} configurado em ${res.path} (modelo padrão: ${res.model}).`);
       await loadAll(false);
       await onRefreshSession();
     } catch (err) {
@@ -149,31 +147,33 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {notice && (
-        <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
+        <div className="rounded-md border border-ok-border bg-ok-bg px-3.5 py-2 text-xs font-medium text-ok">
           {notice}
         </div>
       )}
       {error && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
+        <div className="rounded-md border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger">
           <div>{error}</div>
-          {errorAction && <div className="mt-1 text-amber-200">{errorAction}</div>}
+          {errorAction && <div className="mt-1 font-medium text-warn">{errorAction}</div>}
         </div>
       )}
 
       {/* Diagnóstico e init */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+      <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-sky-400" />
-            <h2 className="text-base font-semibold text-slate-100">Ambiente local (`init`)</h2>
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-5 w-5 text-accent" />
+            <h1 className="text-lg font-semibold tracking-tight text-ink">
+              Ambiente local (<code className="font-mono text-base">init</code>)
+            </h1>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => void loadAll(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-sunken"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Verificar CLI Colab
@@ -181,7 +181,7 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
             <button
               type="button"
               onClick={() => void handleInit(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent-hover"
             >
               <Wrench className="h-3.5 w-3.5" />
               Preparar ambiente
@@ -191,7 +191,7 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
 
         {envInfo && (
           <>
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            <div className="grid grid-cols-1 divide-y divide-line rounded-lg border border-line bg-raised text-xs sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
               <InfoBox
                 label="Cliente ssh"
                 ok={envInfo.ssh_available}
@@ -222,14 +222,14 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
             </div>
 
             {envInfo.ssh_key_exists && !envInfo.ssh_key_valid && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warn-border border-l-4 border-l-warn bg-warn-bg p-3.5 text-xs">
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1.5 font-semibold">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                  <div className="flex items-center gap-1.5 font-semibold text-warn">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>Chave SSH inválida ou corrompida</span>
                   </div>
                   {envInfo.ssh_key_error && (
-                    <p className="break-words font-mono text-[11px] text-amber-100/90">
+                    <p className="break-words font-mono text-[11px] text-ink">
                       {envInfo.ssh_key_error}
                     </p>
                   )}
@@ -237,7 +237,7 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
                 <button
                   type="button"
                   onClick={() => void handleInit(true)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-500"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-warn px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                   Fazer backup e regenerar chave SSH
@@ -249,57 +249,57 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
       </section>
 
       {/* Harnesses OpenCode e dsh */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <section className="space-y-4 border-t border-line pt-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Plug className="h-5 w-5 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">
-              Integrações (OpenCode &amp; <code>dsh</code>)
-            </h3>
+            <Plug className="h-4 w-4 text-accent" />
+            <h2 className="text-base font-semibold tracking-tight text-ink">
+              Integrações (OpenCode &amp; <code className="font-mono text-sm">dsh</code>)
+            </h2>
           </div>
           {harness?.harness_recorded && (
-            <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] text-emerald-300">
+            <span className="rounded-md border border-ok-border bg-ok-bg px-2.5 py-0.5 text-[11px] font-medium text-ok">
               Padrão anterior salvo para restauração no down
             </span>
           )}
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
-            <div className="font-semibold text-slate-100">OpenCode</div>
-            <div className="mt-1 truncate font-mono text-[11px] text-slate-400">
+          <div className="rounded-lg border border-line bg-raised p-4 text-xs">
+            <div className="font-semibold text-ink">OpenCode</div>
+            <div className="mt-1 truncate font-mono text-[11px] text-ink-secondary">
               {harness?.opencode.path ?? "~/.config/opencode/opencode.json"}
             </div>
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-3.5 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleSyncHarness("opencode")}
-                className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent-hover"
               >
                 Configurar OpenCode
               </button>
               {harness?.opencode.is_jsonc && (
-                <span className="text-[11px] text-amber-300">
+                <span className="text-[11px] font-medium text-warn">
                   Arquivo .jsonc detectado (use o bloco manual)
                 </span>
               )}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
-            <div className="font-semibold text-slate-100">dsh (DeepSeek Harness)</div>
-            <div className="mt-1 truncate font-mono text-[11px] text-slate-400">
+          <div className="rounded-lg border border-line bg-raised p-4 text-xs">
+            <div className="font-semibold text-ink">dsh (DeepSeek Harness)</div>
+            <div className="mt-1 truncate font-mono text-[11px] text-ink-secondary">
               {harness?.dsh.path ?? "~/.dsh/profiles/desktop/cordis.patch.yml"}
             </div>
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-3.5 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleSyncHarness("dsh")}
-                className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent-hover"
               >
                 Configurar dsh
               </button>
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-ink-secondary">
                 {harness?.dsh.installed ? "Detectado" : "Criar patch ao configurar"}
               </span>
             </div>
@@ -307,9 +307,9 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
         </div>
 
         {(manualSnippet || harness?.opencode.is_jsonc) && (
-          <div className="mt-3 rounded-lg border border-amber-500/40 bg-slate-950 p-3">
-            <div className="mb-1.5 flex items-center justify-between text-xs text-amber-200">
-              <span>Bloco JSON manual para OpenCode (.jsonc)</span>
+          <div className="overflow-hidden rounded-lg border border-warn-border bg-code">
+            <div className="flex items-center justify-between border-b border-line bg-code-header px-3 py-2 text-xs text-warn">
+              <span className="font-medium">Bloco JSON manual para OpenCode (.jsonc)</span>
               <button
                 type="button"
                 onClick={() =>
@@ -318,13 +318,17 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
                     manualSnippet || harness?.opencode.manual_snippet || "",
                   )
                 }
-                className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded border border-line-strong bg-raised px-2 py-0.5 text-[11px] text-ink hover:bg-sunken"
               >
-                {copiedKey === "opencode-manual" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === "opencode-manual" ? (
+                  <Check className="h-3 w-3 text-ok" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
                 Copiar JSON
               </button>
             </div>
-            <pre className="max-h-48 overflow-auto font-mono text-[11px] text-slate-300">
+            <pre className="max-h-48 overflow-auto p-3 font-mono text-[11px] text-code-ink">
               {manualSnippet || harness?.opencode.manual_snippet}
             </pre>
           </div>
@@ -333,10 +337,10 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
 
       {/* Endpoints /v1 & curl */}
       {session && (
-        <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-100">
-            Endpoints OpenAI-compatíveis &amp; exemplos <code>curl</code>
-          </h3>
+        <section className="space-y-3 border-t border-line pt-6">
+          <h2 className="text-base font-semibold tracking-tight text-ink">
+            Endpoints OpenAI-compatíveis e exemplos <code className="font-mono text-sm">curl</code>
+          </h2>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
             {(
               [
@@ -345,19 +349,28 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
                 { key: "audio", title: "Audio Speech (TTS)", cmd: session.curl_snippets.audio },
               ] as const
             ).map((item) => (
-              <div key={item.key} className="rounded-lg border border-slate-800 bg-slate-950 p-3">
-                <div className="mb-1.5 flex items-center justify-between text-xs text-slate-300">
-                  <span className="font-medium">{item.title}</span>
+              <div
+                key={item.key}
+                className="overflow-hidden rounded-lg border border-line bg-code"
+              >
+                <div className="flex items-center justify-between border-b border-line bg-code-header px-3 py-2 text-xs">
+                  <span className="font-medium text-ink">{item.title}</span>
                   <button
                     type="button"
                     onClick={() => void handleCopy(item.key, item.cmd)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[11px] hover:bg-slate-800"
+                    className="inline-flex items-center gap-1 rounded border border-line bg-raised px-2 py-0.5 text-[11px] text-ink-secondary hover:text-ink"
                   >
-                    {copiedKey === item.key ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === item.key ? (
+                      <Check className="h-3 w-3 text-ok" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
                     Copiar
                   </button>
                 </div>
-                <pre className="overflow-x-auto font-mono text-[11px] text-slate-400">{item.cmd}</pre>
+                <pre className="overflow-x-auto p-3 font-mono text-[11px] text-code-ink">
+                  {item.cmd}
+                </pre>
               </div>
             ))}
           </div>
@@ -366,86 +379,92 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
 
       {/* Editor config.toml */}
       {cfgPayload && (
-        <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <section className="space-y-4 border-t border-line pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-slate-100">Configuração (`config.toml`)</h3>
-              <p className="font-mono text-[11px] text-slate-400">{cfgPayload.config_path}</p>
+              <h2 className="text-base font-semibold tracking-tight text-ink">
+                Configuração (<code className="font-mono text-sm">config.toml</code>)
+              </h2>
+              <p className="font-mono text-[11px] text-ink-secondary">{cfgPayload.config_path}</p>
             </div>
             <button
               type="button"
               onClick={() => void handleSaveConfig()}
-              className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+              className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent-hover"
             >
               Salvar ajustes
             </button>
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-xs">
-            <NumField
-              label="Proxy port"
-              value={draftCfg.proxy_port ?? 4000}
-              onChange={(v) => setDraftCfg((p) => ({ ...p, proxy_port: v }))}
-            />
-            <NumField
-              label="Tunnel port"
-              value={draftCfg.tunnel_port ?? 4001}
-              onChange={(v) => setDraftCfg((p) => ({ ...p, tunnel_port: v }))}
-            />
-            <NumField
-              label="Idle timeout (min)"
-              value={draftCfg.idle_timeout_min ?? 20}
-              onChange={(v) => setDraftCfg((p) => ({ ...p, idle_timeout_min: v }))}
-            />
-            <NumField
-              label="Max job (min)"
-              value={draftCfg.max_job_min ?? 40}
-              onChange={(v) => setDraftCfg((p) => ({ ...p, max_job_min: v }))}
-            />
-            <NumField
-              label="Watchdog (s)"
-              value={draftCfg.watchdog_timeout_s ?? 60}
-              onChange={(v) => setDraftCfg((p) => ({ ...p, watchdog_timeout_s: v }))}
-            />
-            <div className="flex items-end pb-1">
-              <label className="inline-flex items-center gap-2 text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={Boolean(draftCfg.gpu_high_mem)}
-                  onChange={(e) => setDraftCfg((p) => ({ ...p, gpu_high_mem: e.target.checked }))}
-                  className="rounded border-slate-700 bg-slate-950"
-                />
-                GPU high-mem
-              </label>
-            </div>
-            <div className="sm:col-span-3 lg:col-span-6">
-              <label className="mb-1 block text-slate-400">Chave SSH (`ssh_key`)</label>
-              <input
-                type="text"
-                value={draftCfg.ssh_key ?? "~/.ssh/byom_ed25519"}
-                onChange={(e) => setDraftCfg((p) => ({ ...p, ssh_key: e.target.value }))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-200"
+          <div className="rounded-lg border border-line bg-raised p-4">
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <NumField
+                label="Proxy port"
+                value={draftCfg.proxy_port ?? 4000}
+                onChange={(v) => setDraftCfg((p) => ({ ...p, proxy_port: v }))}
               />
+              <NumField
+                label="Tunnel port"
+                value={draftCfg.tunnel_port ?? 4001}
+                onChange={(v) => setDraftCfg((p) => ({ ...p, tunnel_port: v }))}
+              />
+              <NumField
+                label="Idle timeout (min)"
+                value={draftCfg.idle_timeout_min ?? 20}
+                onChange={(v) => setDraftCfg((p) => ({ ...p, idle_timeout_min: v }))}
+              />
+              <NumField
+                label="Max job (min)"
+                value={draftCfg.max_job_min ?? 40}
+                onChange={(v) => setDraftCfg((p) => ({ ...p, max_job_min: v }))}
+              />
+              <NumField
+                label="Watchdog (s)"
+                value={draftCfg.watchdog_timeout_s ?? 60}
+                onChange={(v) => setDraftCfg((p) => ({ ...p, watchdog_timeout_s: v }))}
+              />
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex items-center gap-2 font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draftCfg.gpu_high_mem)}
+                    onChange={(e) => setDraftCfg((p) => ({ ...p, gpu_high_mem: e.target.checked }))}
+                    className="h-4 w-4 rounded border-line-strong accent-accent"
+                  />
+                  GPU high-mem
+                </label>
+              </div>
+              <div className="sm:col-span-3 lg:col-span-6">
+                <label className="mb-1 block font-medium text-ink-secondary">
+                  Chave SSH (<code className="font-mono">ssh_key</code>)
+                </label>
+                <input
+                  type="text"
+                  value={draftCfg.ssh_key ?? "~/.ssh/byom_ed25519"}
+                  onChange={(e) => setDraftCfg((p) => ({ ...p, ssh_key: e.target.value }))}
+                  className="w-full rounded-md border border-line-strong bg-panel px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:bg-raised focus:outline-none"
+                />
+              </div>
             </div>
           </div>
         </section>
       )}
 
       {/* Uninstall seguro */}
-      <section className="rounded-xl border border-rose-500/30 bg-rose-950/10 p-4">
+      <section className="rounded-lg border border-danger-border bg-danger-bg/40 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-rose-200">
-              Remover dados locais do Byom (<code>BYOM_HOME</code>)
-            </h3>
-            <p className="text-xs text-slate-400">
-              Valida o arquivo-marcador <code>.byom-managed</code> e nunca remove pastas fora do escopo do
-              Byom.
+            <h2 className="text-sm font-semibold text-danger">
+              Remover dados locais do Byom (<code className="font-mono">BYOM_HOME</code>)
+            </h2>
+            <p className="mt-0.5 text-xs text-ink-secondary">
+              Valida o arquivo-marcador <code className="font-mono">.byom-managed</code> e nunca
+              remove pastas fora do escopo do Byom.
             </p>
           </div>
           <button
             type="button"
             onClick={() => void handleUninstallPreview()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/40"
+            className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-raised px-3 py-1.5 text-xs font-medium text-danger transition-colors hover:bg-danger-bg"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Inspecionar remoção
@@ -453,11 +472,11 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
         </div>
 
         {uninstallPreview && (
-          <div className="mt-3 rounded-lg border border-rose-500/40 bg-slate-950 p-3 text-xs">
-            <p className="font-semibold text-rose-200">
+          <div className="mt-3 rounded-md border border-danger-border bg-raised p-3 text-xs">
+            <p className="font-semibold text-danger">
               Diretório alvo: <code className="font-mono">{uninstallPreview.home}</code>
             </p>
-            <ul className="my-2 max-h-28 overflow-auto font-mono text-[11px] text-slate-400">
+            <ul className="my-2 max-h-28 overflow-auto font-mono text-[11px] text-ink-secondary">
               {uninstallPreview.entries.map((e) => (
                 <li key={e}>{e}</li>
               ))}
@@ -466,14 +485,14 @@ export function EnvironmentView({ session, onRefreshSession }: EnvironmentViewPr
               <button
                 type="button"
                 onClick={() => void handleUninstallExecute()}
-                className="rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500"
+                className="rounded-md bg-danger px-3 py-1.5 font-semibold text-white transition-opacity hover:opacity-90"
               >
                 Confirmar remoção permanente
               </button>
               <button
                 type="button"
                 onClick={() => setUninstallPreview(null)}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800"
+                className="rounded-md border border-line-strong bg-panel px-3 py-1.5 text-ink-secondary hover:text-ink"
               >
                 Cancelar
               </button>
@@ -499,14 +518,14 @@ function InfoBox({
   mono?: boolean;
 }) {
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-      <div className="flex items-center justify-between text-[11px] text-slate-400">
-        <span>{label}</span>
-        <span className={ok ? "text-emerald-400" : "text-amber-400"}>
+    <div className="px-3.5 py-3">
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className="font-medium text-ink-secondary">{label}</span>
+        <span className={`font-semibold ${ok ? "text-ok" : "text-warn"}`}>
           {statusText ?? (ok ? "OK" : "Pendente")}
         </span>
       </div>
-      <div className={`mt-1 truncate text-slate-200 ${mono ? "font-mono text-[11px]" : ""}`}>
+      <div className={`mt-1 truncate text-ink ${mono ? "font-mono text-[11px]" : "font-medium"}`}>
         {value}
       </div>
     </div>
@@ -524,12 +543,12 @@ function NumField({
 }) {
   return (
     <div>
-      <label className="mb-1 block text-slate-400">{label}</label>
+      <label className="mb-1 block font-medium text-ink-secondary">{label}</label>
       <input
         type="number"
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-200"
+        className="w-full rounded-md border border-line-strong bg-panel px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:bg-raised focus:outline-none"
       />
     </div>
   );

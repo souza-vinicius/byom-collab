@@ -47,6 +47,7 @@ async def test_lean_local_executa_generate_image_em_sessao_de_imagem(tmp_path: P
         nonlocal turn_calls
         turn_calls += 1
         body = json.loads(request.content.decode())
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
         assert body["response_format"]["type"] == "json_schema"
         if turn_calls == 1:
             content = json.dumps(
@@ -56,10 +57,8 @@ async def test_lean_local_executa_generate_image_em_sessao_de_imagem(tmp_path: P
                     "arguments": {"prompt": "gato cyberpunk", "size": "1024x1024"},
                 }
             )
-        else:
-            content = json.dumps(
-                {"kind": "final", "answer": "Imagem gerada e salva com sucesso."}
-            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        content = json.dumps({"kind": "final", "answer": "Imagem gerada e salva com sucesso."})
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     def fake_media_handler(request: httpx.Request) -> httpx.Response:
@@ -92,6 +91,8 @@ async def test_lean_local_executa_generate_image_em_sessao_de_imagem(tmp_path: P
     assert events[0].data["target"] == "local_llama"
     assert events[0].data["profile"] == "lean_local"
     assert "tool_call_started" in kinds
+    assert "thinking" not in kinds
+    assert "thinking_delta" not in kinds
     assert "artifact_created" in kinds
     assert kinds[-1] == "done"
 
@@ -100,6 +101,7 @@ async def test_lean_local_executa_generate_image_em_sessao_de_imagem(tmp_path: P
     assert Path(artifacts[0].path).read_bytes() == PNG_1X1
     msgs = db.list_messages("conv_img")
     assert [m.role for m in msgs] == ["user", "assistant"]
+    assert msgs[1].thinking is None
 
 
 @pytest.mark.asyncio
@@ -251,3 +253,94 @@ async def test_deep_colab_usa_deepagents_e_hitl_para_write_file(tmp_path: Path):
     assert ev2[-1].kind == "done"
     assert ev2[-1].data["thinking"] == "checando"
     assert ev2[-1].data["content"] == "Arquivo `/notas.md` gravado."
+
+
+@pytest.mark.asyncio
+async def test_lean_local_sem_thinking_e_barra_alucinacao_em_pasta_vazia(
+    tmp_path: Path,
+):
+    ws = tmp_path / "byom-testes"
+    ws.mkdir()
+    db = store.AppStore(tmp_path / "app.db")
+    cfg = config.Config()
+    seen_bodies: list[dict] = []
+
+    async def fake_llama_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        assert body["response_format"]["type"] == "json_schema"
+        seen_bodies.append(body)
+        if len(seen_bodies) == 1:
+            msg = {
+                "reasoning_content": "Raciocínio ignorado.",
+                "content": "<think>Oculto.</think>"
+                + json.dumps(
+                    {
+                        "kind": "final",
+                        "answer": "Runtime do Colab com notebooks/HelloWorld.ipynb e README.md.",
+                    }
+                ),
+            }
+        else:
+            msg = {
+                "content": json.dumps(
+                    {
+                        "kind": "final",
+                        "answer": (
+                            "Revisei os testes atuais e identifiquei as seguintes "
+                            "lacunas de cobertura:\n"
+                            "- Integração com Colab\n"
+                            "- Execução de Modelos em Diretórios Diferentes"
+                        ),
+                    }
+                ),
+            }
+        return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+    runner = AgentRunner(
+        app_store=db,
+        local_manager=local_llm.LocalRuntimeManager(port=4099),
+        checkpoints_path=tmp_path / "checkpoints.db",
+    )
+    events_arch = [
+        ev
+        async for ev in runner.run_turn(
+            "conv_no_think_1",
+            "Explique a arquitetura deste workspace e liste os arquivos principais.",
+            mode="local",
+            workspace=ws,
+            cfg=cfg,
+            local_async_transport=httpx.MockTransport(fake_llama_handler),
+        )
+    ]
+
+    kinds_1 = [e.kind for e in events_arch]
+    assert "thinking" not in kinds_1
+    assert "thinking_delta" not in kinds_1
+    assert seen_bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    done_1 = events_arch[-1]
+    assert done_1.data["thinking"] is None
+    assert "vazio no momento" in done_1.data["content"]
+    assert "Colab" not in done_1.data["content"]
+    assert "notebooks/" not in done_1.data["content"]
+
+    events_tests = [
+        ev
+        async for ev in runner.run_turn(
+            "conv_no_think_2",
+            "Revise os testes atuais e aponte lacunas de cobertura.",
+            mode="local",
+            workspace=ws,
+            cfg=cfg,
+            local_async_transport=httpx.MockTransport(fake_llama_handler),
+        )
+    ]
+    kinds_2 = [e.kind for e in events_tests]
+    assert "thinking" not in kinds_2
+    assert "thinking_delta" not in kinds_2
+    done_2 = events_tests[-1]
+    assert done_2.data["thinking"] is None
+    assert "vazio no momento" in done_2.data["content"]
+    assert "lacunas de cobertura" not in done_2.data["content"].lower()
+
+    msgs = db.list_messages("conv_no_think_1")
+    assert msgs[-1].thinking is None

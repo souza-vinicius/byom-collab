@@ -21,7 +21,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -38,6 +38,7 @@ from . import (
     catalog,
     colab,
     config,
+    desktop,
     dsh,
     harness_state,
     local_llm,
@@ -147,6 +148,10 @@ class AudioSpeechRequest(BaseModel):
     output_dir: str | None = None
 
 
+class ArtifactFolderRequest(BaseModel):
+    kind: Literal["all", "image", "audio"] = "all"
+
+
 # ---------------------------------------------------------------------------
 # Jobs assíncronos + estado compartilhado
 # ---------------------------------------------------------------------------
@@ -209,6 +214,8 @@ class ServerState:
     local_async_transport: httpx.AsyncBaseTransport | None = None
     colab_model_override: Any = None
     local_model_override: Any = None
+    reveal_path_fn: Callable[[Path], Path] = desktop.reveal_in_file_manager
+    pick_directory_fn: Callable[[Path | None], Path | None] = desktop.pick_directory
     jobs: dict[str, _Job] = field(default_factory=dict)
     active_up_job_id: str | None = None
     active_download_job_id: str | None = None
@@ -599,6 +606,8 @@ def create_app(
     local_async_transport: httpx.AsyncBaseTransport | None = None,
     colab_model_override: Any = None,
     local_model_override: Any = None,
+    reveal_path_fn: Callable[[Path], Path] | None = None,
+    pick_directory_fn: Callable[[Path | None], Path | None] | None = None,
     idle_check_interval_s: float = 30.0,
 ) -> FastAPI:
     """Cria a aplicação FastAPI unificada do Byom com segurança estrita de loopback."""
@@ -643,6 +652,8 @@ def create_app(
         local_async_transport=local_async_transport,
         colab_model_override=colab_model_override,
         local_model_override=local_model_override,
+        reveal_path_fn=reveal_path_fn or desktop.reveal_in_file_manager,
+        pick_directory_fn=pick_directory_fn or desktop.pick_directory,
     )
 
     @asynccontextmanager
@@ -1202,7 +1213,8 @@ def create_app(
     # -- Workspace -----------------------------------------------------------
     @app.get("/api/workspace")
     async def api_get_workspace() -> dict[str, Any]:
-        return {"path": state.store.get_setting("workspace")}
+        ws_root = _workspace_root(state)
+        return {"path": str(ws_root) if ws_root is not None else None}
 
     @app.post("/api/workspace")
     async def api_set_workspace(body: WorkspaceRequest) -> dict[str, Any]:
@@ -1212,6 +1224,32 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         state.store.set_setting("workspace", str(guard.root))
         return {"path": str(guard.root)}
+
+    @app.post("/api/workspace/pick")
+    async def api_pick_workspace() -> dict[str, Any]:
+        current = _workspace_root(state)
+        try:
+            picked = await asyncio.to_thread(
+                state.pick_directory_fn, current or Path.home()
+            )
+        except desktop.DesktopActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if picked is None:
+            return {
+                "path": str(current) if current is not None else None,
+                "cancelled": True,
+            }
+        try:
+            guard = WorkspaceGuard(picked)
+        except ToolSecurityError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state.store.set_setting("workspace", str(guard.root))
+        return {"path": str(guard.root), "cancelled": False}
+
+    @app.delete("/api/workspace")
+    async def api_clear_workspace() -> dict[str, Any]:
+        state.store.set_setting("workspace", None)
+        return {"path": None}
 
     @app.get("/api/workspace/tree")
     async def api_workspace_tree(
@@ -1661,6 +1699,42 @@ def create_app(
     ) -> dict[str, Any]:
         items = state.store.list_artifacts(kind=kind, conversation_id=conversation_id)
         return {"artifacts": [_artifact_payload(item) for item in items]}
+
+    @app.post("/api/artifacts/open-folder")
+    async def api_open_artifacts_folder(
+        body: ArtifactFolderRequest | None = None,
+    ) -> dict[str, Any]:
+        kind = body.kind if body is not None else "all"
+        home = config.byom_home().resolve()
+        sub = {"image": home / "images", "audio": home / "audio", "all": home}[kind]
+        sub.mkdir(parents=True, exist_ok=True)
+        try:
+            opened = await asyncio.to_thread(state.reveal_path_fn, sub)
+        except desktop.DesktopActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"opened": str(opened)}
+
+    @app.post("/api/artifacts/{artifact_id}/reveal")
+    async def api_reveal_artifact(artifact_id: str) -> dict[str, Any]:
+        art = state.store.get_artifact(artifact_id)
+        if art is None:
+            raise HTTPException(status_code=404, detail="Artefato não encontrado.")
+        path = Path(art.path).resolve()
+        byom_root = config.byom_home().resolve()
+        ws_root = _workspace_root(state)
+        allowed = _is_within(path, byom_root) or (
+            ws_root is not None and _is_within(path, ws_root)
+        )
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Caminho de artefato não autorizado.")
+        target = path if path.is_file() else path.parent
+        if not target.exists():
+            raise HTTPException(status_code=404, detail="Arquivo do artefato não existe em disco.")
+        try:
+            opened = await asyncio.to_thread(state.reveal_path_fn, target)
+        except desktop.DesktopActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"opened": str(opened)}
 
     @app.get("/api/artifacts/{artifact_id}/content")
     async def api_get_artifact_content(artifact_id: str) -> FileResponse:

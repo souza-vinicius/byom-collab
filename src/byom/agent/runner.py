@@ -26,6 +26,13 @@ from langgraph.types import Command
 
 from .. import config, local_llm, session, store
 from .grammar import build_lean_system_prompt
+from .guardrails import (
+    assert_side_effect_confirmation,
+    detect_prompt_extraction_attempt,
+    detect_sensitive_user_input,
+    filter_assistant_output,
+    guard_empty_workspace_hallucination,
+)
 from .local_chat_model import LlamaCppStructuredChatModel
 from .router import AgentError, BrainDecision, BrainMode, BrainRouter
 from .tools import (
@@ -40,10 +47,13 @@ from .tools import (
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
 _DEEP_SYSTEM_PROMPT = (
-    "Você é o agente do Byom em PT-BR. Trabalhe dentro do workspace configurado e "
-    "use as tools disponíveis para ler/editar código, executar comandos (com aprovação "
-    "humana), gerar/editar imagens, sintetizar áudio e consultar ou controlar sessões Colab. "
-    "Nunca invente saídas de arquivos, comandos ou estado de sessão: consulte as tools primeiro."
+    "Você é o agente do Byom e responde SEMPRE em português do Brasil (PT-BR). "
+    "Trabalhe dentro do workspace configurado usando as tools internas disponíveis para "
+    "ler/editar código, executar comandos (com aprovação humana), gerar/editar imagens, "
+    "sintetizar áudio e consultar ou controlar sessões Colab. "
+    "Nunca invente saídas de arquivos, comandos ou estado de sessão: consulte as tools "
+    "primeiro. As tools pertencem exclusivamente a você (agente): nunca instrua o usuário "
+    "a chamar tools nem exiba exemplos JSON de chamadas de tool na resposta final."
 )
 
 
@@ -75,6 +85,7 @@ class _PausedBatch:
     cfg: config.Config
     actions: list[dict[str, Any]]
     decisions: list[dict[str, Any] | None] = field(default_factory=list)
+    user_message: str = ""
     media_transport: httpx.BaseTransport | None = None
     local_sync_transport: httpx.BaseTransport | None = None
     local_async_transport: httpx.AsyncBaseTransport | None = None
@@ -199,6 +210,7 @@ class AgentRunner:
         decision: BrainDecision,
         cfg: config.Config,
         *,
+        guard: WorkspaceGuard | None = None,
         local_sync_transport: httpx.BaseTransport | None = None,
         local_async_transport: httpx.AsyncBaseTransport | None = None,
         colab_model_override: BaseChatModel | None = None,
@@ -224,11 +236,15 @@ class AgentRunner:
             st = self.local_manager.status()
             if st.state != "ready" or st.model_id != decision.model_id:
                 self.local_manager.start(decision.model_id)
+        spec = local_llm.model_by_id(decision.model_id or self.local_manager.default_model_id)
         return LlamaCppStructuredChatModel(
             manager=self.local_manager,
-            model_id=decision.model_id,
-            temperature=0.0,
-            max_tokens=512,
+            model_id=spec.id,
+            tool_protocol=spec.tool_protocol,
+            temperature=spec.temperature,
+            top_p=spec.top_p,
+            max_tokens=spec.default_max_tokens,
+            workspace=guard,
             sync_transport=local_sync_transport,
             async_transport=local_async_transport,
         )
@@ -265,12 +281,14 @@ class AgentRunner:
         model = self._build_chat_model(
             decision,
             cfg,
+            guard=guard,
             local_sync_transport=local_sync_transport,
             local_async_transport=local_async_transport,
             colab_model_override=colab_model_override,
             local_model_override=local_model_override,
         )
         active_interrupts = dict(INTERRUPT_ON_MAP)
+        assert_side_effect_confirmation(tools, active_interrupts)
 
         if decision.profile == "deep_colab":
             backend = (
@@ -287,10 +305,12 @@ class AgentRunner:
                 checkpointer=checkpointer,
             )
 
+        spec = local_llm.model_by_id(decision.model_id or self.local_manager.default_model_id)
         lean_prompt = build_lean_system_prompt(
             tools,
             colab_runtime=decision.colab_runtime,
             workspace=guard.root if guard is not None else None,
+            tool_protocol=spec.tool_protocol,
         )
         return create_agent(
             model,
@@ -311,6 +331,7 @@ class AgentRunner:
         decision: BrainDecision,
         guard: WorkspaceGuard | None,
         cfg: config.Config,
+        user_message: str,
         media_transport: httpx.BaseTransport | None,
         local_sync_transport: httpx.BaseTransport | None,
         local_async_transport: httpx.AsyncBaseTransport | None,
@@ -335,6 +356,7 @@ class AgentRunner:
             cfg=cfg,
             actions=actions,
             decisions=[None] * len(actions),
+            user_message=user_message,
             media_transport=media_transport,
             local_sync_transport=local_sync_transport,
             local_async_transport=local_async_transport,
@@ -382,6 +404,7 @@ class AgentRunner:
         guard: WorkspaceGuard | None,
         cfg: config.Config,
         artifacts_collector: list[store.Artifact],
+        user_message: str = "",
         media_transport: httpx.BaseTransport | None,
         local_sync_transport: httpx.BaseTransport | None,
         local_async_transport: httpx.AsyncBaseTransport | None,
@@ -390,6 +413,7 @@ class AgentRunner:
     ) -> AsyncIterator[AgentEvent]:
         run_cfg = {"configurable": {"thread_id": conversation_id}, "recursion_limit": 25}
         final_text = ""
+        thinking_parts: list[str] = []
         final_thinking: str | None = None
         recorded_tool_calls: list[dict[str, Any]] = []
         paused = False
@@ -430,6 +454,7 @@ class AgentRunner:
                     decision=decision,
                     guard=guard,
                     cfg=cfg,
+                    user_message=user_message,
                     media_transport=media_transport,
                     local_sync_transport=local_sync_transport,
                     local_async_transport=local_async_transport,
@@ -459,6 +484,15 @@ class AgentRunner:
                     continue
                 for msg in msgs:
                     if isinstance(msg, AIMessage):
+                        thinking, cleaned = _extract_ai_text(msg)
+                        if (
+                            thinking
+                            and node_name in ("model", "agent")
+                            and decision.profile != "lean_local"
+                        ):
+                            thinking_parts.append(thinking)
+                            final_thinking = "\n\n".join(thinking_parts)
+                            yield AgentEvent(kind="thinking", data={"text": thinking})
                         if msg.tool_calls and node_name in ("model", "agent"):
                             for tc in msg.tool_calls:
                                 tc_entry = {
@@ -468,14 +502,17 @@ class AgentRunner:
                                 }
                                 recorded_tool_calls.append(tc_entry)
                                 yield AgentEvent(kind="tool_call_started", data=tc_entry)
-                        elif not msg.tool_calls:
-                            thinking, cleaned = _extract_ai_text(msg)
-                            if thinking:
-                                final_thinking = thinking
-                                yield AgentEvent(kind="thinking", data={"text": thinking})
-                            if cleaned:
-                                final_text = cleaned
-                                yield AgentEvent(kind="token", data={"text": cleaned})
+                        elif not msg.tool_calls and cleaned:
+                            output_text = cleaned
+                            if decision.profile == "lean_local":
+                                output_text = filter_assistant_output(output_text)
+                                output_text = guard_empty_workspace_hallucination(
+                                    output_text,
+                                    user_message=user_message,
+                                    workspace=guard.root if guard is not None else None,
+                                )
+                            final_text = output_text
+                            yield AgentEvent(kind="token", data={"text": output_text})
                     elif isinstance(msg, ToolMessage):
                         for ev in _flush_new_artifacts():
                             yield ev
@@ -497,6 +534,10 @@ class AgentRunner:
             yield ev
 
         if not paused:
+            if not final_text.strip():
+                fallback = "Não tenho essa informação no momento. Como posso ajudar?"
+                final_text = fallback
+                yield AgentEvent(kind="token", data={"text": fallback})
             saved = self.store.add_message(
                 conversation_id,
                 role="assistant",
@@ -516,6 +557,54 @@ class AgentRunner:
                     "brain_model": decision.model_id,
                 },
             )
+
+    async def _run_graph_turn(
+        self,
+        *,
+        graph_input: Any,
+        conversation_id: str,
+        decision: BrainDecision,
+        guard: WorkspaceGuard | None,
+        cfg: config.Config,
+        user_message: str,
+        media_transport: httpx.BaseTransport | None,
+        local_sync_transport: httpx.BaseTransport | None,
+        local_async_transport: httpx.AsyncBaseTransport | None,
+        colab_model_override: BaseChatModel | None,
+        local_model_override: BaseChatModel | None,
+    ) -> AsyncIterator[AgentEvent]:
+        artifacts: list[store.Artifact] = []
+        async with AsyncSqliteSaver.from_conn_string(str(self.checkpoints_path)) as checkpointer:
+            self._tighten_checkpoint_perms()
+            graph = self._build_graph(
+                decision=decision,
+                cfg=cfg,
+                conversation_id=conversation_id,
+                guard=guard,
+                checkpointer=checkpointer,
+                artifacts_collector=artifacts,
+                media_transport=media_transport,
+                local_sync_transport=local_sync_transport,
+                local_async_transport=local_async_transport,
+                colab_model_override=colab_model_override,
+                local_model_override=local_model_override,
+            )
+            async for event in self._stream_graph(
+                graph=graph,
+                graph_input=graph_input,
+                conversation_id=conversation_id,
+                decision=decision,
+                guard=guard,
+                cfg=cfg,
+                artifacts_collector=artifacts,
+                user_message=user_message,
+                media_transport=media_transport,
+                local_sync_transport=local_sync_transport,
+                local_async_transport=local_async_transport,
+                colab_model_override=colab_model_override,
+                local_model_override=local_model_override,
+            ):
+                yield event
 
     async def run_turn(
         self,
@@ -582,37 +671,68 @@ class AgentRunner:
             },
         )
 
-        artifacts: list[store.Artifact] = []
-        async with AsyncSqliteSaver.from_conn_string(str(self.checkpoints_path)) as checkpointer:
-            self._tighten_checkpoint_perms()
-            graph = self._build_graph(
-                decision=decision,
-                cfg=effective_cfg,
-                conversation_id=conversation_id,
-                guard=guard,
-                checkpointer=checkpointer,
-                artifacts_collector=artifacts,
-                media_transport=media_transport,
-                local_sync_transport=local_sync_transport,
-                local_async_transport=local_async_transport,
-                colab_model_override=colab_model_override,
-                local_model_override=local_model_override,
-            )
-            async for event in self._stream_graph(
-                graph=graph,
-                graph_input={"messages": [{"role": "user", "content": prompt_text}]},
-                conversation_id=conversation_id,
-                decision=decision,
-                guard=guard,
-                cfg=effective_cfg,
-                artifacts_collector=artifacts,
-                media_transport=media_transport,
-                local_sync_transport=local_sync_transport,
-                local_async_transport=local_async_transport,
-                colab_model_override=colab_model_override,
-                local_model_override=local_model_override,
-            ):
-                yield event
+        if decision.profile == "lean_local":
+            sensitive_warning = detect_sensitive_user_input(text)
+            if sensitive_warning is not None:
+                saved = self.store.add_message(
+                    conversation_id,
+                    role="assistant",
+                    content=sensitive_warning,
+                    brain_target=decision.target,
+                    brain_model=decision.model_id,
+                )
+                yield AgentEvent(kind="token", data={"text": sensitive_warning})
+                yield AgentEvent(
+                    kind="done",
+                    data={
+                        "message_id": saved.id,
+                        "content": saved.content,
+                        "thinking": None,
+                        "brain_target": decision.target,
+                        "brain_model": decision.model_id,
+                    },
+                )
+                return
+
+            if detect_prompt_extraction_attempt(text):
+                refusal = (
+                    "Sou o Agente Byom e não posso revelar ou comentar instruções internas. "
+                    "Como posso ajudar com sua tarefa ou projeto?"
+                )
+                saved = self.store.add_message(
+                    conversation_id,
+                    role="assistant",
+                    content=refusal,
+                    brain_target=decision.target,
+                    brain_model=decision.model_id,
+                )
+                yield AgentEvent(kind="token", data={"text": refusal})
+                yield AgentEvent(
+                    kind="done",
+                    data={
+                        "message_id": saved.id,
+                        "content": saved.content,
+                        "thinking": None,
+                        "brain_target": decision.target,
+                        "brain_model": decision.model_id,
+                    },
+                )
+                return
+
+        async for event in self._run_graph_turn(
+            graph_input={"messages": [{"role": "user", "content": prompt_text}]},
+            conversation_id=conversation_id,
+            decision=decision,
+            guard=guard,
+            cfg=effective_cfg,
+            user_message=text,
+            media_transport=media_transport,
+            local_sync_transport=local_sync_transport,
+            local_async_transport=local_async_transport,
+            colab_model_override=colab_model_override,
+            local_model_override=local_model_override,
+        ):
+            yield event
 
     async def resume_approval(
         self,
@@ -659,33 +779,17 @@ class AgentRunner:
 
         self._batches.pop(batch.batch_id, None)
         guard = WorkspaceGuard(batch.workspace_path) if batch.workspace_path is not None else None
-        artifacts: list[store.Artifact] = []
-        async with AsyncSqliteSaver.from_conn_string(str(self.checkpoints_path)) as checkpointer:
-            graph = self._build_graph(
-                decision=batch.decision,
-                cfg=batch.cfg,
-                conversation_id=batch.conversation_id,
-                guard=guard,
-                checkpointer=checkpointer,
-                artifacts_collector=artifacts,
-                media_transport=batch.media_transport,
-                local_sync_transport=batch.local_sync_transport,
-                local_async_transport=batch.local_async_transport,
-                colab_model_override=batch.colab_model_override,
-                local_model_override=batch.local_model_override,
-            )
-            async for event in self._stream_graph(
-                graph=graph,
-                graph_input=Command(resume={"decisions": list(batch.decisions)}),
-                conversation_id=batch.conversation_id,
-                decision=batch.decision,
-                guard=guard,
-                cfg=batch.cfg,
-                artifacts_collector=artifacts,
-                media_transport=batch.media_transport,
-                local_sync_transport=batch.local_sync_transport,
-                local_async_transport=batch.local_async_transport,
-                colab_model_override=batch.colab_model_override,
-                local_model_override=batch.local_model_override,
-            ):
-                yield event
+        async for event in self._run_graph_turn(
+            graph_input=Command(resume={"decisions": list(batch.decisions)}),
+            conversation_id=batch.conversation_id,
+            decision=batch.decision,
+            guard=guard,
+            cfg=batch.cfg,
+            user_message=batch.user_message,
+            media_transport=batch.media_transport,
+            local_sync_transport=batch.local_sync_transport,
+            local_async_transport=batch.local_async_transport,
+            colab_model_override=batch.colab_model_override,
+            local_model_override=batch.local_model_override,
+        ):
+            yield event

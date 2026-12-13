@@ -13,15 +13,16 @@ import hashlib
 import json
 import os
 import platform as std_platform
+import re
 import signal
 import subprocess
 import tarfile
 import time
 import zipfile
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -56,7 +57,13 @@ class LocalModelSpec:
     sha256: str
     ram_estimate_gib: float
     context_default: int = 8192
-    supports_thinking: bool = True
+    supports_thinking: bool = False
+    tool_protocol: Literal["openai_tools", "xml_tools"] = "openai_tools"
+    temperature: float = 0.2
+    top_p: float = 0.9
+    default_max_tokens: int = 1024
+    recommended: bool = False
+    recommendation_note: str = ""
 
     def __post_init__(self) -> None:
         if self.params_b < MIN_PARAMS_B:
@@ -111,7 +118,12 @@ LOCAL_MODELS: tuple[LocalModelSpec, ...] = (
         sha256="aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
         ram_estimate_gib=2.1,
         context_default=8192,
-        supports_thinking=True,
+        supports_thinking=False,
+        tool_protocol="openai_tools",
+        recommended=True,
+        recommendation_note=(
+            "Recomendado: maior precisão nas respostas e uso confiável das ferramentas do BYOM."
+        ),
     ),
     LocalModelSpec(
         id="smollm3-3b-q4km",
@@ -126,7 +138,12 @@ LOCAL_MODELS: tuple[LocalModelSpec, ...] = (
         sha256="8334b850b7bd46238c16b0c550df2138f0889bf433809008cc17a8b05761863e",
         ram_estimate_gib=2.8,
         context_default=8192,
-        supports_thinking=True,
+        supports_thinking=False,
+        tool_protocol="xml_tools",
+        recommended=False,
+        recommendation_note=(
+            "Uso experimental: menor confiabilidade ao acionar ferramentas como geração de imagens."
+        ),
     ),
 )
 
@@ -223,6 +240,18 @@ class StructuredCompletion:
     data: dict[str, Any]
     raw_text: str
     timings: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ChatToolCompletion:
+    content: str
+    reasoning: str | None
+    tool_calls: list[dict[str, Any]]
+    timings: dict[str, Any]
+
+
+_THINK_BLOCK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+_XML_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 
 def list_local_models() -> tuple[LocalModelSpec, ...]:
@@ -531,7 +560,7 @@ def build_server_command(
     threads: int | None = None,
     backend: str = "cpu",
 ) -> list[str]:
-    """Monta a linha de comando do `llama-server` em loopback com `--jinja`."""
+    """Monta a linha de comando do `llama-server` em loopback com raciocínio desativado."""
     effective_threads = default_threads() if threads is None else max(1, int(threads))
     ngl = "99" if backend in ("vulkan", "metal") else "0"
     return [
@@ -549,6 +578,10 @@ def build_server_command(
         "-ngl",
         ngl,
         "--jinja",
+        "--reasoning",
+        "off",
+        "--reasoning-budget",
+        "0",
     ]
 
 
@@ -820,12 +853,14 @@ class LocalRuntimeManager:
         json_schema: dict[str, Any],
         *,
         schema_name: str,
+        model_id: str | None = None,
         temperature: float,
+        top_p: float | None = None,
         max_tokens: int,
         extra_body: dict[str, Any] | None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "model": self._active_model_id or self.default_model_id,
+            "model": model_id or self._active_model_id or self.default_model_id,
             "messages": list(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -839,9 +874,9 @@ class LocalRuntimeManager:
                 },
             },
         }
-        spec = model_by_id(self._active_model_id or self.default_model_id)
-        if spec.supports_thinking:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if top_p is not None:
+            payload["top_p"] = top_p
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
         if extra_body:
             payload.update(extra_body)
         return payload
@@ -860,17 +895,22 @@ class LocalRuntimeManager:
             ) from exc
         if not isinstance(content, str) or not content.strip():
             raise LocalLlmError("llama-server retornou conteúdo vazio para saída estruturada.")
+        cleaned = _THINK_BLOCK_RE.sub("", content).strip()
+        if not cleaned:
+            raise LocalLlmError(
+                "llama-server retornou conteúdo vazio após remover blocos internos."
+            )
         try:
-            parsed = json.loads(content)
+            parsed = json.loads(cleaned)
         except json.JSONDecodeError as exc:
             raise LocalLlmError(
-                f"Saída do modelo local não é JSON válido: {exc} (trecho: {content[:200]!r})"
+                f"Saída do modelo local não é JSON válido: {exc} (trecho: {cleaned[:200]!r})"
             ) from exc
         if not isinstance(parsed, dict):
             raise LocalLlmError("Saída estruturada deve ser um objeto JSON.")
         timings = body.get("timings") if isinstance(body.get("timings"), dict) else {}
         self.touch()
-        return StructuredCompletion(data=parsed, raw_text=content, timings=timings)
+        return StructuredCompletion(data=parsed, raw_text=cleaned, timings=timings)
 
     def complete_structured(
         self,
@@ -878,7 +918,9 @@ class LocalRuntimeManager:
         json_schema: dict[str, Any],
         *,
         schema_name: str = "agent_step",
+        model_id: str | None = None,
         temperature: float = 0.0,
+        top_p: float | None = None,
         max_tokens: int = 512,
         extra_body: dict[str, Any] | None = None,
         transport: httpx.BaseTransport | None = None,
@@ -889,7 +931,9 @@ class LocalRuntimeManager:
             messages,
             json_schema,
             schema_name=schema_name,
+            model_id=model_id,
             temperature=temperature,
+            top_p=top_p,
             max_tokens=max_tokens,
             extra_body=extra_body,
         )
@@ -908,7 +952,9 @@ class LocalRuntimeManager:
         json_schema: dict[str, Any],
         *,
         schema_name: str = "agent_step",
+        model_id: str | None = None,
         temperature: float = 0.0,
+        top_p: float | None = None,
         max_tokens: int = 512,
         extra_body: dict[str, Any] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -919,7 +965,9 @@ class LocalRuntimeManager:
             messages,
             json_schema,
             schema_name=schema_name,
+            model_id=model_id,
             temperature=temperature,
+            top_p=top_p,
             max_tokens=max_tokens,
             extra_body=extra_body,
         )
@@ -931,6 +979,239 @@ class LocalRuntimeManager:
         except (httpx.HTTPError, OSError) as exc:
             raise LocalLlmError(f"Erro ao consultar llama-server local: {exc}") from exc
         return self._parse_structured_response(response)
+
+    def _chat_with_tools_payload(
+        self,
+        messages: Iterable[dict[str, Any]],
+        *,
+        model_id: str | None,
+        tools: Sequence[dict[str, Any]] | None,
+        temperature: float | None,
+        top_p: float | None,
+        max_tokens: int | None,
+    ) -> dict[str, Any]:
+        spec = model_by_id(model_id or self._active_model_id or self.default_model_id)
+        payload: dict[str, Any] = {
+            "model": spec.id,
+            "messages": list(messages),
+            "temperature": spec.temperature if temperature is None else temperature,
+            "top_p": spec.top_p if top_p is None else top_p,
+            "max_tokens": spec.default_max_tokens if max_tokens is None else max_tokens,
+            "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        if tools and spec.tool_protocol == "openai_tools":
+            payload["tools"] = list(tools)
+        return payload
+
+    def _parse_chat_tool_message(
+        self,
+        message: dict[str, Any],
+        *,
+        timings: dict[str, Any] | None = None,
+        allowed_tool_names: set[str] | None = None,
+    ) -> ChatToolCompletion:
+        raw_content = message.get("content")
+        text = raw_content if isinstance(raw_content, str) else ""
+        cleaned = _THINK_BLOCK_RE.sub("", text).strip()
+
+        parsed_calls: list[dict[str, Any]] = []
+        native_calls = message.get("tool_calls")
+        if isinstance(native_calls, list) and native_calls:
+            for item in native_calls:
+                if not isinstance(item, dict):
+                    continue
+                fn = item.get("function")
+                if not isinstance(fn, dict):
+                    continue
+                name = str(fn.get("name") or "").strip()
+                if not name:
+                    continue
+                if allowed_tool_names is not None and name not in allowed_tool_names:
+                    continue
+                raw_args = fn.get("arguments", {})
+                if isinstance(raw_args, str):
+                    try:
+                        args_obj = json.loads(raw_args) if raw_args.strip() else {}
+                    except json.JSONDecodeError:
+                        args_obj = {}
+                elif isinstance(raw_args, dict):
+                    args_obj = raw_args
+                else:
+                    args_obj = {}
+                if not isinstance(args_obj, dict):
+                    args_obj = {}
+                parsed_calls.append(
+                    {
+                        "id": str(item.get("id") or f"call_{len(parsed_calls) + 1}"),
+                        "name": name,
+                        "args": args_obj,
+                    }
+                )
+        else:
+            def _collect_xml_call(match: re.Match[str]) -> str:
+                raw_json = match.group(1)
+                try:
+                    obj = json.loads(raw_json)
+                except json.JSONDecodeError:
+                    return match.group(0)
+                if not isinstance(obj, dict):
+                    return ""
+                name = str(obj.get("name") or obj.get("tool") or "").strip()
+                if not name:
+                    return ""
+                if allowed_tool_names is not None and name not in allowed_tool_names:
+                    return ""
+                args_obj = obj.get("arguments")
+                if not isinstance(args_obj, dict):
+                    args_obj = {}
+                parsed_calls.append(
+                    {
+                        "id": f"call_xml_{len(parsed_calls) + 1}",
+                        "name": name,
+                        "args": args_obj,
+                    }
+                )
+                return ""
+
+            cleaned = _XML_TOOL_CALL_RE.sub(_collect_xml_call, cleaned).strip()
+
+            # Compatibilidade caso o modelo ou mock devolva JSON estruturado legado.
+            if not parsed_calls and cleaned.startswith("{") and cleaned.endswith("}"):
+                with contextlib.suppress(json.JSONDecodeError):
+                    legacy = json.loads(cleaned)
+                    if isinstance(legacy, dict):
+                        kind = legacy.get("kind")
+                        if kind == "tool_call":
+                            name = str(legacy.get("tool") or "").strip()
+                            args_obj = legacy.get("arguments")
+                            if (
+                                name
+                                and (allowed_tool_names is None or name in allowed_tool_names)
+                            ):
+                                parsed_calls.append(
+                                    {
+                                        "id": "call_legacy_1",
+                                        "name": name,
+                                        "args": args_obj if isinstance(args_obj, dict) else {},
+                                    }
+                                )
+                                cleaned = ""
+                        elif kind == "final" and isinstance(legacy.get("answer"), str):
+                            cleaned = legacy["answer"]
+
+        self.touch()
+        return ChatToolCompletion(
+            content=cleaned,
+            reasoning=None,
+            tool_calls=parsed_calls,
+            timings=timings if isinstance(timings, dict) else {},
+        )
+
+    def _parse_chat_tool_response_body(
+        self,
+        body: Any,
+        *,
+        allowed_tool_names: set[str] | None = None,
+    ) -> ChatToolCompletion:
+        try:
+            message = body["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LocalLlmError(
+                "Resposta inesperada do llama-server em /v1/chat/completions."
+            ) from exc
+        timings = body.get("timings") if isinstance(body.get("timings"), dict) else {}
+        return self._parse_chat_tool_message(
+            message,
+            timings=timings,
+            allowed_tool_names=allowed_tool_names,
+        )
+
+    def _parse_chat_tool_response(
+        self,
+        response: httpx.Response,
+        *,
+        allowed_tool_names: set[str] | None = None,
+    ) -> ChatToolCompletion:
+        if response.status_code != 200:
+            raise LocalLlmError(
+                f"llama-server retornou HTTP {response.status_code}: {response.text[:300]}"
+            )
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise LocalLlmError(
+                "Resposta inesperada do llama-server em /v1/chat/completions."
+            ) from exc
+        return self._parse_chat_tool_response_body(
+            body, allowed_tool_names=allowed_tool_names
+        )
+
+    def complete_chat_with_tools(
+        self,
+        messages: Iterable[dict[str, Any]],
+        *,
+        model_id: str | None = None,
+        tools: Sequence[dict[str, Any]] | None = None,
+        allowed_tool_names: set[str] | None = None,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        max_tokens: int | None = None,
+        transport: httpx.BaseTransport | None = None,
+        timeout: float = 120.0,
+    ) -> ChatToolCompletion:
+        """Executa inferência direta (sem thinking) com tool calling OpenAI/XML."""
+        payload = self._chat_with_tools_payload(
+            messages,
+            model_id=model_id,
+            tools=tools,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+        )
+        try:
+            with httpx.Client(
+                base_url=self.base_url, transport=transport, timeout=timeout
+            ) as client:
+                response = client.post("/v1/chat/completions", json=payload)
+        except (httpx.HTTPError, OSError) as exc:
+            raise LocalLlmError(f"Erro ao consultar llama-server local: {exc}") from exc
+        return self._parse_chat_tool_response(
+            response, allowed_tool_names=allowed_tool_names
+        )
+
+    async def acomplete_chat_with_tools(
+        self,
+        messages: Iterable[dict[str, Any]],
+        *,
+        model_id: str | None = None,
+        tools: Sequence[dict[str, Any]] | None = None,
+        allowed_tool_names: set[str] | None = None,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        max_tokens: int | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout: float = 120.0,
+    ) -> ChatToolCompletion:
+        """Executa inferência assíncrona direta (sem thinking) com tool calling OpenAI/XML."""
+        payload = self._chat_with_tools_payload(
+            messages,
+            model_id=model_id,
+            tools=tools,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+        )
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.base_url, transport=transport, timeout=timeout
+            ) as client:
+                response = await client.post("/v1/chat/completions", json=payload)
+        except (httpx.HTTPError, OSError) as exc:
+            raise LocalLlmError(f"Erro ao consultar llama-server local: {exc}") from exc
+        return self._parse_chat_tool_response(
+            response, allowed_tool_names=allowed_tool_names
+        )
 
     async def astream_chat(
         self,
@@ -948,6 +1229,7 @@ class LocalRuntimeManager:
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
+            "chat_template_kwargs": {"enable_thinking": False},
         }
         try:
             async with (

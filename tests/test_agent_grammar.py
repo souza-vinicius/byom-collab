@@ -61,9 +61,38 @@ def test_build_lean_system_prompt_lista_tools_e_regras(tmp_path: Path):
         local_manager=local_llm.LocalRuntimeManager(),
     )
     tools = build_tools(ctx, profile="lean_local", colab_runtime="image")
-    prompt = build_lean_system_prompt(tools, colab_runtime="image", workspace=ws)
+    assert len(tools) <= 5
+    prompt = build_lean_system_prompt(
+        tools, colab_runtime="image", workspace=ws, today="2026-12-13"
+    )
 
+    assert "Você é o Agente Byom." in prompt
+    assert "Hoje é 2026-12-13." in prompt
+    assert "CONTEXTO" in prompt
+    assert "Honestidade" in prompt
+    assert "Sigilo" in prompt
+    assert "AUTONOMIA" in prompt
+    assert "VERIFICAÇÃO (em silêncio, antes de enviar)" in prompt
+    assert "CRIAÇÃO DE IMAGENS (BYOM)" in prompt
     assert "generate_image" in prompt
+    assert '"kind": "tool_call"' in prompt
     assert "edit_image" in prompt
-    assert "NUNCA invente" in prompt
+    assert "fotos/retrato.png" not in prompt
+    assert "pasta vazia" in prompt
     assert str(ws) in prompt
+
+    # Workspace populado informa os itens reais e modo offline não menciona Colab/imagem.
+    (ws / "main.py").write_text("print(1)\n", encoding="utf-8")
+    tools_offline = build_tools(ctx, profile="lean_local", colab_runtime=None)
+    assert len(tools_offline) <= 5
+    prompt_offline = build_lean_system_prompt(
+        tools_offline,
+        colab_runtime=None,
+        workspace=ws,
+        today="2026-12-13",
+    )
+    assert "main.py" in prompt_offline
+    assert "generate_image" not in prompt_offline
+    assert "FORMATO OBRIGATÓRIO DE SAÍDA (JSON)" in prompt_offline
+    assert '"kind": "tool_call"' in prompt_offline
+    assert "You are provided with function signatures" not in prompt_offline
