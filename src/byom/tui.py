@@ -30,7 +30,18 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
-from . import catalog, colab, config, dsh, harness_state, llm_chat, opencode
+from . import (
+    catalog,
+    colab,
+    config,
+    dsh,
+    harness_state,
+    llm_chat,
+    opencode,
+    preflight,
+    tasks,
+    webui,
+)
 from . import mensagens as M
 
 # ---------------------------------------------------------------------------
@@ -257,7 +268,7 @@ def proximo_passo_recomendado(estado: EstadoLocal) -> str:
     if estado.sessao_ativa:
         return "status"
     if not estado.perfil_id:
-        return "selecionar_gpu"
+        return "selecionar_tarefa"
     return "up"
 
 
@@ -524,7 +535,9 @@ def _opcoes_up() -> dict[str, Any]:
         # o painel de estado ilegível diz o que fazer, o de caminho não.
         raise _ErroEtapa(*_partes_erro_estado(str(exc)), detalhes_tecnicos=str(exc)) from exc
     chave = "up_force" if state is not None else "up"
-    if not _confirmar(chave, default=False):
+    # `up` mostra "Sim, continuar" primeiro; `up_force` mantém "Não" primeiro,
+    # porque encerrar a sessão existente não pode ser o padrão do Enter.
+    if not _confirmar(chave, default=chave == "up"):
         raise KeyboardInterrupt
     return {"force": chave == "up_force"}
 
@@ -564,19 +577,6 @@ def _perguntar_proximo_passo(
     import questionary
 
     escolhas: list[Any] = []
-    if acao_id == "up":
-        if estado.runtime == "image":
-            escolhas.append(
-                questionary.Choice(title=M.ACOES["imagem"][0], value="acao:imagem")
-            )
-        elif estado.runtime == "tts":
-            escolhas.append(
-                questionary.Choice(title=M.ACOES["audio"][0], value="acao:audio")
-            )
-        else:
-            escolhas.append(
-                questionary.Choice(title=M.ACOES["chat"][0], value="acao:chat")
-            )
     for valor, rotulo in extras:
         escolhas.append(questionary.Choice(title=rotulo, value=valor))
 
@@ -590,10 +590,8 @@ def _perguntar_proximo_passo(
             if estado.ambiente_configurado
             else ("init", M.ACOES["init"][0])
         )
-    elif acao_id == "harness":
-        prox_id, prox_rotulo = (
-            ("status", M.ACOES["status"][0]) if estado.sessao_ativa else ("up", M.ACOES["up"][0])
-        )
+    elif acao_id in ("harness", "chat", "imagem", "audio") and not estado.sessao_ativa:
+        prox_id, prox_rotulo = "up", M.ACOES["up"][0]
     escolhas.append(
         questionary.Choice(
             title=f"{prox_rotulo} (próximo passo recomendado)",
@@ -667,7 +665,11 @@ class ExecutorEtapas:
         finally:
             self.con._file = self._arquivo_original
 
-    def registrar_log(self, texto: str) -> None:
+    def registrar_log(self, texto: str | bytes) -> None:
+        # `colab.run` devolve `CompletedProcess[bytes]`; logs de stdout/stderr
+        # crus quebravam o `"\n".join` dos detalhes técnicos no primeiro erro.
+        if isinstance(texto, bytes):
+            texto = texto.decode(errors="replace")
         limpo = texto.strip()
         if limpo:
             self.detalhes_tecnicos.append(limpo)
@@ -1951,6 +1953,444 @@ def _escolher_modelo_para_gpu(con: Console, estado: EstadoLocal, gpu_id: str) ->
         return _perguntar_proximo_passo("configure", ler_estado_local())
 
 
+def _rows_para_gpu(tarefa_id: str, gpu_id: str) -> list[catalog.CompatibleVariant]:
+    selection = catalog.compatible_variants(
+        gpu_id,
+        config.drafter_gib_by_profile(),
+        config.kv_cache_dtype_by_profile(),
+    )
+    # O fluxo guiado termina em `_aplicar_perfil_interativo`: sem profile_id
+    # não há receita para gravar. A CLI `byom models` continua mostrando essas
+    # variantes; a TUI não oferece um beco sem saída.
+    return [
+        row for row in tasks.rows_para_tarefa(tarefa_id, selection.rows) if row.profile_id
+    ]
+
+
+def _perfil_view_para_row(
+    estado: EstadoLocal, gpu: catalog.Gpu, row: catalog.CompatibleVariant
+) -> PerfilView:
+    bases = {item.profile.id: item for item in listar_perfis_estruturados(estado)}
+    base = bases.get(row.profile_id)
+    if base is None:
+        raise _ErroEtapa(
+            "Este modelo não tem uma receita de execução.",
+            f"O perfil {row.profile_id or '(vazio)'} não aparece em config.available_profiles().",
+            "Escolha outro modelo ou atualize o byom.",
+        )
+    return _visao_otimizada(base, gpu, row)
+
+
+def _renderizar_gpus_tarefa(con: Console, estado: EstadoLocal, tarefa: tasks.Tarefa) -> list[Any]:
+    """Renderiza GPUs com contagem de opções da tarefa e devolve as escolhas."""
+    import questionary
+
+    sim = obter_simbolos(con)
+    escolhas: list[Any] = []
+    con.print(f"Tarefa: {tarefa.titulo}", style="bold cyan")
+    con.print(tarefa.descricao)
+    con.print()
+    con.print("GPUs do catálogo (a disponibilidade real é confirmada na alocação).", style="dim")
+    con.print()
+    for gpu in catalog.GPUS:
+        rows = _rows_para_gpu(tarefa.id, gpu.id)
+        modelos = len({row.model_id for row in rows})
+        quantizacoes = len(rows)
+        vram = M.formatar_gib(gpu.vram_gib, aproximado=gpu.vram_approximate)
+        marca = f" {sim.estrela} configurada" if gpu.id == estado.gpu_id else ""
+        titulo = (
+            f"{gpu.id} ({gpu.label}) — {vram} • "
+            f"{modelos} modelo(s) / {quantizacoes} quantização(ões){marca}"
+        )
+        descricao = (
+            "Sem modelo compatível com esta tarefa."
+            if not rows
+            else "Maior contexto/receita disponível para esta GPU."
+        )
+        escolhas.append(
+            questionary.Choice(
+                title=titulo,
+                value=gpu.id,
+                description=descricao,
+                disabled=None if rows else "nenhum modelo desta tarefa cabe na GPU",
+            )
+        )
+    escolhas.append(questionary.Choice(title="Voltar ao menu principal", value="__voltar__"))
+    return escolhas
+
+
+def _executar_gpu_tarefa(con: Console, estado: EstadoLocal, tarefa: tasks.Tarefa) -> str:
+    import questionary
+
+    while True:
+        renderizar_cabecalho(con, estado, subtela=f"GPU — {tarefa.titulo}")
+        try:
+            escolha = questionary.select(
+                "Escolha a GPU:",
+                choices=_renderizar_gpus_tarefa(con, estado, tarefa),
+                use_search_filter=True,
+                use_jk_keys=False,
+                style=_estilo_select(),
+                instruction=M.TECLAS_SELECAO,
+            ).ask()
+        except KeyboardInterrupt:
+            return "menu"
+        if escolha is None or escolha == "__voltar__":
+            return "menu"
+        destino = _executar_familia_tarefa(con, estado, tarefa, str(escolha))
+        if destino == "outra_gpu":
+            continue
+        return destino
+
+
+def _executar_familia_tarefa(
+    con: Console, estado: EstadoLocal, tarefa: tasks.Tarefa, gpu_id: str
+) -> str:
+    import questionary
+
+    gpu = catalog.gpu_by_id(gpu_id)
+    while True:
+        renderizar_cabecalho(con, estado, subtela=f"Família — {tarefa.titulo} • {gpu.id}")
+        rows = _rows_para_gpu(tarefa.id, gpu.id)
+        familias = tasks.agrupar_por_familia(rows)
+        con.print(f"Famílias com opções para {tarefa.titulo} em {gpu.id}", style="bold cyan")
+        con.print(
+            "Família é o fornecedor/linha do modelo. Escolha uma para ver os modelos.",
+            style="dim",
+        )
+        con.print()
+        if not familias:
+            _painel(
+                con,
+                "Nenhum modelo compatível",
+                f"Não há modelo de {tarefa.titulo} com receita para {gpu.id}.\n"
+                "Volte e escolha outra GPU ou outra tarefa.",
+                estilo="yellow",
+            )
+            escolha = questionary.select(
+                "E agora?",
+                choices=[
+                    questionary.Choice(title="Escolher outra GPU", value="gpu"),
+                    questionary.Choice(title="Voltar ao menu principal", value="menu"),
+                ],
+                use_jk_keys=False,
+                style=_estilo_select(),
+                instruction=M.TECLAS_DETALHE,
+            ).ask()
+            return "outra_gpu" if escolha == "gpu" else "menu"
+        escolhas: list[Any] = []
+        for familia, itens in familias.items():
+            modelos = tasks.agrupar_por_modelo(itens)
+            nomes = ", ".join(
+                catalog.model_by_id(model_id).name for model_id in modelos
+            )
+            escolhas.append(
+                questionary.Choice(
+                    title=f"{familia} — {len(modelos)} modelo(s) / {len(itens)} opção(ões)",
+                    value=familia,
+                    description=nomes,
+                )
+            )
+        escolhas.append(questionary.Choice(title="Escolher outra GPU", value="__gpu__"))
+        escolhas.append(questionary.Choice(title="Voltar ao menu principal", value="__menu__"))
+        escolha = questionary.select(
+            "Escolha a família:",
+            choices=escolhas,
+            use_search_filter=True,
+            use_jk_keys=False,
+            style=_estilo_select(),
+            instruction=M.TECLAS_SELECAO,
+        ).ask()
+        if escolha is None or escolha == "__menu__":
+            return "menu"
+        if escolha == "__gpu__":
+            return "outra_gpu"
+        destino = _executar_modelo_tarefa(con, estado, tarefa, gpu, str(escolha))
+        if destino == "lista":
+            continue
+        return destino
+
+
+def _executar_modelo_tarefa(
+    con: Console,
+    estado: EstadoLocal,
+    tarefa: tasks.Tarefa,
+    gpu: catalog.Gpu,
+    familia: str,
+) -> str:
+    import questionary
+
+    while True:
+        renderizar_cabecalho(con, estado, subtela=f"Modelo — {familia} • {gpu.id}")
+        rows = [
+            row
+            for row in _rows_para_gpu(tarefa.id, gpu.id)
+            if tasks.familia_de(row) == familia
+        ]
+        modelos = tasks.agrupar_por_modelo(rows)
+        con.print(f"Modelos de {familia} para {tarefa.titulo} em {gpu.id}", style="bold cyan")
+        con.print("Escolha um modelo; a próxima tela mostra quantização, engine e contexto.")
+        con.print()
+        escolhas: list[Any] = []
+        for model_id, itens in sorted(modelos.items(), key=lambda item: item[0]):
+            model = catalog.model_by_id(model_id)
+            recomendado = tasks.recomendado(itens, gpu.id)
+            contexto = M.formatar_contexto(recomendado.context_served, recomendado.runtime)
+            escolhas.append(
+                questionary.Choice(
+                    title=(
+                        f"{model.name} — {len(itens)} quantização(ões) • "
+                        f"recomendado: {M.rotulo_variante(model_id, recomendado.variant_id)}"
+                    ),
+                    value=model_id,
+                    description=f"{model.provider} • contexto recomendado: {contexto}",
+                )
+            )
+        escolhas.append(questionary.Choice(title="Voltar às famílias", value="__voltar__"))
+        escolhas.append(questionary.Choice(title="Voltar ao menu principal", value="__menu__"))
+        escolha = questionary.select(
+            "Escolha o modelo:",
+            choices=escolhas,
+            use_search_filter=True,
+            use_jk_keys=False,
+            style=_estilo_select(),
+            instruction=M.TECLAS_SELECAO,
+        ).ask()
+        if escolha is None or escolha == "__menu__":
+            return "menu"
+        if escolha == "__voltar__":
+            return "lista"
+        destino = _executar_detalhe_tarefa(
+            con, estado, tarefa, gpu, str(escolha), rows
+        )
+        if destino == "lista":
+            continue
+        return destino
+
+
+def _renderizar_detalhe_tarefa(
+    con: Console,
+    view: PerfilView,
+    gpu: catalog.Gpu,
+    tarefa: tasks.Tarefa,
+    row: catalog.CompatibleVariant,
+    opcoes: list[catalog.CompatibleVariant],
+) -> None:
+    sim = obter_simbolos(con)
+    p = view.profile
+    model = catalog.model_by_id(row.model_id)
+    titulo = f"{model.name} — {M.rotulo_variante(row.model_id, row.variant_id)}"
+    corpo = Text()
+    corpo.append("Tarefa: ", style="bold cyan")
+    corpo.append(f"{tarefa.titulo}\n")
+    corpo.append("Engine: ", style="bold cyan")
+    corpo.append(f"{view.runtime_nome} ({p.runtime})\n")
+    corpo.append("Fornecedor: ", style="bold cyan")
+    corpo.append(f"{view.fornecedor or 'não documentado'}")
+    if view.pacote:
+        corpo.append(f"  {sim.bullet}  Pacote: {view.pacote}")
+    corpo.append("\nGPU: ", style="bold cyan")
+    corpo.append(f"{gpu.id} ({gpu.label})\n")
+    corpo.append("Pesos: ", style="bold cyan")
+    corpo.append(f"{M.formatar_gib(view.pesos_gib)}")
+    if view.visao_gib:
+        corpo.append(f" + visão {M.formatar_gib(view.visao_gib)}")
+    corpo.append(f" + motor {M.formatar_gib(view.runtime_gib)}")
+    if view.overhead_gib:
+        corpo.append(f" + pipeline {M.formatar_gib(view.overhead_gib)}")
+    if view.drafter_gib:
+        corpo.append(f" + drafter {M.formatar_gib(view.drafter_gib)}")
+    if catalog.has_kv_cache(p.runtime):
+        corpo.append(f" + KV {M.formatar_gib(view.kv_gib)} ({view.kv_dtype})")
+    corpo.append(f"\nVRAM total estimada: {M.formatar_gib(view.total_gib)}\n")
+    corpo.append("Contexto documentado: ", style="bold cyan")
+    corpo.append(f"{M.formatar_contexto_detalhe(view.contexto_doc, p.runtime)}\n")
+    corpo.append("Contexto servido nesta GPU: ", style="bold cyan")
+    corpo.append(f"{M.formatar_contexto_detalhe(view.contexto_servido, p.runtime)}\n")
+    original = p.settings.get("max_model_len")
+    if isinstance(original, int) and original != view.contexto_servido:
+        corpo.append("Perfil original: ", style="bold cyan")
+        corpo.append(f"{M.formatar_contexto_detalhe(original, p.runtime)} ")
+        corpo.append("(ampliado pela VRAM disponível)\n", style="dim")
+    corpo.append("Por que este contexto: ", style="bold cyan")
+    corpo.append(f"{view.motivo_contexto}\n")
+    if view.kv_fonte:
+        corpo.append(f"KV: {view.kv_fonte}\n")
+    revisoes = list(p.model_repositories().items())
+    if revisoes:
+        corpo.append("Revisões fixadas: ", style="bold cyan")
+        corpo.append(", ".join(f"{repo} @ {sha[:12]}" for repo, sha in revisoes[:3]))
+        if len(revisoes) > 3:
+            corpo.append(f" (+{len(revisoes) - 3})")
+        corpo.append("\n")
+    _painel(con, titulo, corpo, estilo="cyan", expand=True)
+    recomendado = tasks.recomendado(opcoes, gpu.id)
+    con.print("Quantizações disponíveis nesta GPU:", style="bold")
+    for opcao in opcoes:
+        marca = "*" if opcao == recomendado else " "
+        atual = ">" if opcao == row else " "
+        con.print(
+            f"  {atual}{marca} {M.rotulo_variante(opcao.model_id, opcao.variant_id)}"
+            f"  |  {M.formatar_gib(opcao.required_gib, aproximado=True)}"
+            f"  |  {M.formatar_contexto(opcao.context_served, opcao.runtime)}",
+            style="green" if opcao == row else "",
+        )
+    con.print("  * recomendado; > selecionado", style="dim")
+    con.print()
+    if view.descricao:
+        con.print(view.descricao)
+        con.print()
+    for nota in view.notas:
+        con.print(f"  {sim.bullet} {nota}", style="dim")
+    if view.notas:
+        con.print()
+    con.print("O que acontece ao iniciar:", style="bold")
+    for item in M.O_QUE_VAI_ACONTECER["up"]:
+        con.print(f"  {sim.bullet} {item}")
+
+
+def _executar_detalhe_tarefa(
+    con: Console,
+    estado: EstadoLocal,
+    tarefa: tasks.Tarefa,
+    gpu: catalog.Gpu,
+    model_id: str,
+    rows: list[catalog.CompatibleVariant],
+) -> str:
+    import questionary
+
+    opcoes = [row for row in rows if row.model_id == model_id]
+    if not opcoes:
+        _renderizar_erro(
+            con,
+            "Modelo sem opção compatível.",
+            f"Não há variante de {model_id} para {gpu.id}.",
+            "Volte e escolha outro modelo ou outra GPU.",
+        )
+        _aguardar_enter(con)
+        return "lista"
+
+    escolhido = tasks.recomendado(opcoes, gpu.id)
+    while True:
+        try:
+            view = _perfil_view_para_row(estado, gpu, escolhido)
+        except _ErroEtapa as exc:
+            _renderizar_erro(con, exc.falha, exc.causa, exc.acao)
+            _aguardar_enter(con)
+            return "lista"
+        model = catalog.model_by_id(escolhido.model_id)
+        renderizar_cabecalho(con, estado, subtela=f"Detalhes — {model.name}")
+        _renderizar_detalhe_tarefa(con, view, gpu, tarefa, escolhido, opcoes)
+        con.print()
+        escolhas: list[Any] = [
+            questionary.Choice(title="Usar este modelo", value="usar"),
+        ]
+        if len(opcoes) > 1:
+            escolhas.append(
+                questionary.Choice(title="Trocar quantização", value="trocar")
+            )
+        escolhas.append(questionary.Choice(title="Voltar aos modelos", value="voltar"))
+        escolhas.append(questionary.Choice(title="Voltar ao menu principal", value="menu"))
+        escolha = questionary.select(
+            "O que deseja fazer?",
+            choices=escolhas,
+            use_jk_keys=False,
+            style=_estilo_select(),
+            instruction=M.TECLAS_DETALHE,
+        ).ask()
+        if escolha is None or escolha == "menu":
+            return "menu"
+        if escolha == "voltar":
+            return "lista"
+        if escolha == "trocar":
+            escolha_var = questionary.select(
+                "Escolha a quantização:",
+                choices=[
+                    questionary.Choice(
+                        title=(
+                            f"{M.rotulo_variante(row.model_id, row.variant_id)} — "
+                            f"{M.formatar_gib(row.required_gib, aproximado=True)}"
+                        ),
+                        value=row,
+                        description=(
+                            f"{row.runtime} • contexto "
+                            f"{M.formatar_contexto(row.context_served, row.runtime)}"
+                        ),
+                    )
+                    for row in opcoes
+                ],
+                use_jk_keys=False,
+                style=_estilo_select(),
+                instruction=M.TECLAS_SELECAO,
+            ).ask()
+            if escolha_var is not None:
+                escolhido = escolha_var
+            continue
+        ok, _ = _aplicar_perfil_interativo(
+            con,
+            view,
+            pedir_confirmacao=True,
+            gpu_id=gpu.id,
+            max_model_len=view.contexto_servido,
+        )
+        if not ok:
+            _aguardar_enter(con)
+            continue
+        return _perguntar_proximo_passo("configure", ler_estado_local())
+
+
+def _executar_selecionar_tarefa(con: Console, estado: EstadoLocal) -> str:
+    import questionary
+
+    if not estado.ambiente_configurado:
+        _painel(
+            con,
+            "Ambiente ainda não preparado",
+            "Prepare o ambiente local (ssh/Colab) antes de escolher tarefa e modelo.",
+            estilo="yellow",
+        )
+        return "menu"
+    bloqueio = _troca_bloqueada_por_sessao(con)
+    if bloqueio:
+        return bloqueio
+    while True:
+        renderizar_cabecalho(con, estado, subtela=M.ACOES["selecionar_tarefa"][0])
+        con.print("O que você quer fazer?", style="bold cyan")
+        con.print(
+            "A tarefa filtra as GPUs e os modelos. Nada é gravado até você confirmar.",
+            style="dim",
+        )
+        con.print()
+        escolhas = [
+            questionary.Choice(
+                title=tarefa.titulo,
+                value=tarefa.id,
+                description=tarefa.descricao,
+                disabled=None if tarefa.disponivel else tarefa.motivo,
+            )
+            for tarefa in tasks.TAREFAS
+        ]
+        escolhas.append(questionary.Choice(title="Voltar ao menu principal", value="__menu__"))
+        escolha = questionary.select(
+            M.MENU_PERGUNTA,
+            choices=escolhas,
+            use_jk_keys=False,
+            style=_estilo_select(),
+            instruction=M.TECLAS_SELECAO,
+        ).ask()
+        if escolha is None or escolha == "__menu__":
+            return "menu"
+        tarefa = tasks.tarefa_por_id(str(escolha))
+        if not tarefa.disponivel:
+            _painel(con, "Tarefa indisponível", tarefa.motivo, estilo="yellow")
+            _aguardar_enter(con)
+            continue
+        destino = _executar_gpu_tarefa(con, estado, tarefa)
+        if destino == "menu":
+            return "menu"
+        return destino
+
+
 def _executar_gpu_modelo(con: Console, estado: EstadoLocal) -> str:
     """Caminho GPU + modelo: escolhe a GPU, o modelo compatível e confirma o par."""
     renderizar_cabecalho(con, estado, subtela=M.ACOES["selecionar_gpu"][0])
@@ -2455,6 +2895,15 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
         return "menu"
 
     cfg = _carregar_config(con)
+    if not estado.perfil_id:
+        _painel(
+            con,
+            "Nenhum modelo selecionado",
+            "Escolha uma tarefa e um modelo na opção 2 antes de iniciar a sessão.",
+            estilo="yellow",
+        )
+        return "menu"
+
     try:
         fit = config.check_compatibility(cfg)
     except ValueError as exc:
@@ -2488,7 +2937,7 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
     force = bool(opcoes["force"])
 
     etapas = [
-        "Verificando sessões existentes",
+        "Verificando modelo no HF e sessões",
         "Alocando GPU no Colab",
         "Conectando e enviando worker",
         "Inicializando servidor do modelo",
@@ -2511,9 +2960,25 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
                 raise _ErroEtapa(
                     *_partes_erro_estado(erro_estado), detalhes_tecnicos=erro_estado
                 )
+            conclusao = "modelo ok; sem conflitos"
+            if cfg.profile:
+                try:
+                    preflight.check_profile(config.load_profile(cfg.profile))
+                except preflight.PreflightUnavailable as exc:
+                    exec_etapas.registrar_log(f"preflight inconclusivo: {exc}")
+                    exec_etapas.atualizar_detalhe(0, "HF indisponível; não validado")
+                    conclusao = "HF não verificado; sem conflitos"
+                except preflight.PreflightError as exc:
+                    exec_etapas.falhar(0, "arquivos do modelo mudaram no HF")
+                    raise _ErroEtapa(
+                        "O repositório do modelo mudou desde que o perfil foi criado.",
+                        str(exc),
+                        "Atualize o perfil (ou a revisão fixada) e tente novamente. "
+                        "Nenhuma GPU foi alocada.",
+                    ) from exc
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 cli._prepare_session(cfg, existing, force)
-            exec_etapas.concluir(0, "sem conflitos")
+            exec_etapas.concluir(0, conclusao)
 
             # 2. Alocar GPU
             exec_etapas.iniciar(
@@ -2667,7 +3132,7 @@ def _executar_up(con: Console, cli: Any, estado: EstadoLocal) -> str:
         kwargs_cli={"force": force} if force else {},
         detalhes_tecnicos=buf.getvalue(),
     )
-    return _perguntar_proximo_passo("up", ler_estado_local())
+    return "acao:hub"
 
 
 def _executar_chat(con: Console, cli: Any, estado: EstadoLocal) -> str:
@@ -3097,7 +3562,204 @@ def _executar_audio(con: Console, cli: Any, estado: EstadoLocal) -> str:
     return _perguntar_proximo_passo("audio", ler_estado_local())
 
 
-def _executar_down(con: Console, cli: Any, estado: EstadoLocal) -> str:
+def _renderizar_hub_resumo(con: Console, estado: EstadoLocal, cfg: config.Config) -> None:
+    sim = obter_simbolos(con)
+    base_url = f"http://127.0.0.1:{cfg.proxy_port}/v1"
+    inicio = M.formatar_data_ptbr(estado.sessao_criada_em) or "desconhecido"
+    corpo = Text()
+    corpo.append("Sessão: ", style="bold cyan")
+    corpo.append(f"{estado.sessao_nome} {sim.ativo}\n")
+    corpo.append("Início: ", style="bold cyan")
+    corpo.append(f"{inicio}\n")
+    corpo.append("GPU: ", style="bold cyan")
+    corpo.append(f"{cfg.gpu}" + (" (memória estendida)" if cfg.gpu_high_mem else "") + "\n")
+    corpo.append("Modelo: ", style="bold cyan")
+    corpo.append(f"{cfg.served_model_name}\n")
+    corpo.append("Runtime: ", style="bold cyan")
+    corpo.append(f"{M.NOMES_RUNTIMES.get(cfg.runtime, cfg.runtime)}\n")
+    corpo.append("Contexto: ", style="bold cyan")
+    corpo.append(f"{M.formatar_contexto_detalhe(cfg.max_model_len, cfg.runtime)}\n")
+    corpo.append("API Byom: ", style="bold cyan")
+    corpo.append(f"{base_url}\n")
+    if cfg.runtime in ("vllm", "llama-cpp", "strata"):
+        corpo.append("Open WebUI: ", style="bold cyan")
+        corpo.append(f"http://127.0.0.1:{webui.DEFAULT_PORT} (`uv run byom web`)\n")
+    corpo.append("Idle timeout: ", style="bold cyan")
+    corpo.append(f"{cfg.idle_timeout_min:g} min sem requisições\n")
+    corpo.append("\n")
+    corpo.append(M.HUB_LEMBRETE, style="yellow")
+    _painel(con, "Sessão ativa", corpo, estilo="green", expand=True)
+
+
+def _renderizar_endpoints(con: Console, cfg: config.Config) -> None:
+    base = f"http://127.0.0.1:{cfg.proxy_port}"
+    linhas = [(f"{base}/v1/models", "GET", "Lista o modelo servido")]
+    if cfg.runtime in ("vllm", "llama-cpp", "strata"):
+        linhas.append((f"{base}/v1/chat/completions", "POST", "Chat e respostas"))
+    if cfg.runtime == "image":
+        linhas.append((f"{base}/v1/images/generations", "POST", "Gerar imagem"))
+        linhas.append((f"{base}/v1/images/edits", "POST", "Editar imagem (multipart)"))
+    if cfg.runtime == "tts":
+        linhas.append((f"{base}/v1/audio/speech", "POST", "Sintetizar fala"))
+        linhas.append((f"{base}/v1/audio/voices", "GET", "Listar vozes"))
+    if _modo_layout(con) == "cartoes":
+        for endpoint, metodo, descricao in linhas:
+            con.print(f"{metodo} {endpoint}", style="bold cyan")
+            con.print(f"  {descricao}", style="dim")
+    else:
+        tabela = Table(
+            box=box.SIMPLE,
+            padding=(0, 1),
+            header_style="bold cyan",
+            show_edge=False,
+            expand=False,
+        )
+        tabela.add_column("Endpoint", no_wrap=True)
+        tabela.add_column("Método", no_wrap=True)
+        tabela.add_column("Para que serve")
+        for endpoint, metodo, descricao in linhas:
+            tabela.add_row(endpoint, metodo, descricao)
+        con.print(tabela)
+    con.print()
+    if cfg.runtime in ("vllm", "llama-cpp", "strata"):
+        exemplo = M.HUB_CURL_CHAT.format(port=cfg.proxy_port, model=cfg.served_model_name)
+    elif cfg.runtime == "image":
+        exemplo = M.HUB_CURL_IMAGEM.format(port=cfg.proxy_port, model=cfg.served_model_name)
+    else:
+        exemplo = M.HUB_CURL_AUDIO.format(port=cfg.proxy_port, model=cfg.served_model_name)
+    _painel(con, "Exemplo de requisição", Text(exemplo), estilo="cyan", expand=True)
+    con.print(
+        "Use `uv run byom status` para ver o estado do worker e o saldo do Colab.",
+        style="dim",
+    )
+
+
+def _mostrar_web_info(con: Console) -> None:
+    import webbrowser
+
+    url = f"http://127.0.0.1:{webui.DEFAULT_PORT}"
+    ativo = False
+    try:
+        ativo = httpx.get(url, timeout=0.8).status_code < 500
+    except httpx.HTTPError:
+        ativo = False
+    if ativo:
+        abriu = webbrowser.open(url)
+        texto = (
+            f"Interface web: {url}\n\n"
+            + ("Abrindo no navegador padrão.\n\n" if abriu else "Acesse a URL acima.\n\n")
+            + "O Open WebUI usa a mesma API local do Byom. Ele não substitui "
+            "`byom down`: a VM continua ativa até você encerrar."
+        )
+    else:
+        texto = (
+            f"Interface web: {url}\n\n"
+            "O Open WebUI ainda não está respondendo. Inicie em outro terminal:\n"
+            "  uv run byom web\n\n"
+            "O Open WebUI usa a mesma API local do Byom. Ele não substitui "
+            "`byom down`: a VM continua ativa até você encerrar."
+        )
+    _painel(con, "Open WebUI", texto, estilo="cyan", expand=True)
+
+
+def _executar_hub(con: Console, cli: Any, estado: EstadoLocal) -> str:
+    import questionary
+
+    if not estado.sessao_ativa:
+        _painel(
+            con,
+            "Nenhuma sessão ativa",
+            "Inicie uma sessão para ver endpoints, exemplos e ações de uso.",
+            estilo="yellow",
+        )
+        return "menu"
+    while True:
+        cfg = _carregar_config(con)
+        renderizar_cabecalho(con, estado, subtela=M.HUB_TITULO)
+        _renderizar_hub_resumo(con, estado, cfg)
+        con.print()
+        escolhas: list[Any] = []
+        if cfg.runtime == "image":
+            escolhas.append(questionary.Choice(title=M.ACOES["imagem"][0], value="imagem"))
+        elif cfg.runtime == "tts":
+            escolhas.append(questionary.Choice(title=M.ACOES["audio"][0], value="audio"))
+        else:
+            escolhas.append(questionary.Choice(title=M.ACOES["chat"][0], value="chat"))
+            escolhas.append(
+                questionary.Choice(title="Abrir Open WebUI", value="web")
+            )
+            escolhas.append(questionary.Choice(title=M.ACOES["harness"][0], value="harness"))
+        escolhas.append(
+            questionary.Choice(title="Ver endpoints e exemplos de curl", value="endpoints")
+        )
+        escolhas.append(questionary.Choice(title=M.ACOES["status"][0], value="status"))
+        escolhas.append(questionary.Choice(title=M.ACOES["down"][0], value="down"))
+        escolhas.append(questionary.Choice(title="Voltar ao menu principal", value="menu"))
+        escolha = questionary.select(
+            M.HUB_TITULO,
+            choices=escolhas,
+            use_jk_keys=False,
+            style=_estilo_select(),
+            instruction=M.TECLAS_DETALHE,
+        ).ask()
+        if escolha is None or escolha == "menu":
+            return "menu"
+        if escolha == "endpoints":
+            _renderizar_endpoints(con, cfg)
+            _aguardar_enter(con)
+            continue
+        if escolha == "web":
+            _mostrar_web_info(con)
+            _aguardar_enter(con)
+            continue
+        if escolha == "down":
+            _executar_down(con, cli, estado, ask_next=False)
+            return "menu"
+        destino = _despachar_acao(con, cli, str(escolha))
+        if destino == "acao:hub":
+            continue
+        return destino
+
+
+def _confirmar_saida_com_sessao(con: Console, estado: EstadoLocal) -> str:
+    import questionary
+
+    sim = obter_simbolos(con)
+    inicio = M.formatar_data_ptbr(estado.sessao_criada_em)
+    corpo = (
+        f"Sessão: {estado.sessao_nome}"
+        + (f"\nInício: {inicio}" if inicio else "")
+        + "\n\n"
+        + M.SAIDA_AVISO
+        + "\n\n"
+        + M.SAIDA_INSTRUCOES
+    )
+    _painel(con, f"{sim.aviso} {M.SAIDA_TITULO}", corpo, estilo="yellow", expand=True)
+    escolha = questionary.select(
+        "Como deseja sair?",
+        choices=[
+            questionary.Choice(
+                title="Encerrar sessão e sair",
+                value="down",
+                description="Roda o encerramento da VM antes de fechar a TUI.",
+            ),
+            questionary.Choice(
+                title="Sair mesmo assim",
+                value="sair",
+                description="A VM continuará ativa e consumindo unidades.",
+            ),
+            questionary.Choice(title="Cancelar", value="cancelar"),
+        ],
+        use_jk_keys=False,
+        style=_estilo_select(),
+        instruction=M.TECLAS_DETALHE,
+    ).ask()
+    return str(escolha or "cancelar")
+
+
+def _executar_down(
+    con: Console, cli: Any, estado: EstadoLocal, *, ask_next: bool = True
+) -> str:
     renderizar_cabecalho(con, estado, subtela=M.ACOES["down"][0])
     if not estado.sessao_ativa and not estado.erro_estado:
         _mostrar_resultado(
@@ -3106,7 +3768,7 @@ def _executar_down(con: Console, cli: Any, estado: EstadoLocal) -> str:
             titulo_ok="Nenhuma sessão ativa para encerrar",
             linhas_detalhe=["Nenhuma GPU está alocada segundo o registro local."],
         )
-        return _perguntar_proximo_passo("down", ler_estado_local())
+        return _perguntar_proximo_passo("down", ler_estado_local()) if ask_next else "menu"
 
     _mostrar_pre_acao(con, "down")
     try:
@@ -3136,7 +3798,7 @@ def _executar_down(con: Console, cli: Any, estado: EstadoLocal) -> str:
             for idx in (1, 2, 3):
                 exec_etapas.concluir(idx, "não necessário")
             _mostrar_resultado(con, "down", titulo_ok="Nenhuma sessão ativa para encerrar")
-            return _perguntar_proximo_passo("down", ler_estado_local())
+            return _perguntar_proximo_passo("down", ler_estado_local()) if ask_next else "menu"
         exec_etapas.concluir(0, state.session)
 
         exec_etapas.iniciar(1)
@@ -3199,7 +3861,7 @@ def _executar_down(con: Console, cli: Any, estado: EstadoLocal) -> str:
             "e rode `byom status`.",
             detalhes_tecnicos=det_tec,
         )
-    return _perguntar_proximo_passo("down", ler_estado_local())
+    return _perguntar_proximo_passo("down", ler_estado_local()) if ask_next else "menu"
 
 
 class _ErroEtapa(Exception):
@@ -3226,15 +3888,21 @@ def _rotulo_item_menu(
 ) -> str:
     atalho = M.ATALHOS_MENU[acao_id]
     rotulo = M.ACOES[acao_id][0]
+    if acao_id == "up" and estado.sessao_ativa:
+        # A sessão já existe: "Iniciar" viraria uma troca forçada. A mesma
+        # posição passa a abrir o hub, que é o que o usuário precisa agora.
+        rotulo = M.ACOES["hub"][0]
     prefixo = f"{atalho}. {rotulo}" if incluir_atalho else rotulo
     if acao_id == recomendado:
         prefixo += f" {sim.estrela} recomendado"
 
     aviso = ""
-    if acao_id == "selecionar_gpu" and estado.sessao_ativa:
+    if acao_id in ("selecionar_gpu", "selecionar_tarefa") and estado.sessao_ativa:
         aviso = " [requer encerrar sessão]"
-    elif acao_id == "up" and not estado.ambiente_configurado:
+    elif acao_id in ("up", "selecionar_tarefa") and not estado.ambiente_configurado:
         aviso = " [requer preparar ambiente]"
+    elif acao_id == "up" and not estado.perfil_id:
+        aviso = " [requer selecionar tarefa]"
     elif acao_id in ("down", "chat", "imagem", "audio") and not estado.sessao_ativa:
         aviso = " [sem sessão ativa]"
     elif acao_id == "imagem" and estado.runtime != "image":
@@ -3256,8 +3924,20 @@ def renderizar_menu_estatico(con: Console, estado: EstadoLocal) -> None:
         estilo = "green" if acao_id == recomendado else ""
         # `markup=False`: os avisos usam colchetes e Rich os trataria como estilo.
         con.print(f"  {linha}", style=estilo, markup=False)
+        descricao = (
+            M.DESCRICOES_MENU["hub"]
+            if acao_id == "up" and estado.sessao_ativa
+            else M.DESCRICOES_MENU.get(acao_id, "")
+        )
+        con.print(f"     {descricao}", style="dim")
 
     con.print("  q. Sair")
+    saida = (
+        M.SAIDA_AVISO
+        if estado.sessao_ativa or estado.erro_estado
+        else M.SAIDA_SEM_SESSAO
+    )
+    con.print(f"     {saida}", style="dim")
     con.print()
     con.print(M.TECLAS_MENU, style="dim")
 
@@ -3269,15 +3949,44 @@ def _construir_escolhas_menu(estado: EstadoLocal, sim: Simbolos) -> tuple[list[A
     escolhas: list[Any] = []
     escolha_padrao: Any = None
     for acao_id in M.MENU_INICIAL:
+        descricao = (
+            M.DESCRICOES_MENU["hub"]
+            if acao_id == "up" and estado.sessao_ativa
+            else M.DESCRICOES_MENU.get(acao_id, "")
+        )
+        disabled = None
+        if acao_id == "selecionar_tarefa":
+            if estado.sessao_ativa:
+                disabled = "encerre a sessão ativa antes de trocar o modelo"
+            elif not estado.ambiente_configurado:
+                disabled = "prepare o ambiente local primeiro"
+        elif acao_id == "up":
+            if not estado.ambiente_configurado:
+                disabled = "prepare o ambiente local primeiro"
+            elif not estado.perfil_id:
+                disabled = "selecione uma tarefa e um modelo primeiro"
         item = questionary.Choice(
             title=_rotulo_item_menu(acao_id, estado, recomendado, sim, incluir_atalho=False),
             value=acao_id,
             shortcut_key=M.ATALHOS_MENU[acao_id],
+            description=descricao,
+            disabled=disabled,
         )
         if acao_id == recomendado:
             escolha_padrao = item
         escolhas.append(item)
-    escolhas.append(questionary.Choice(title="Sair", value="__sair__", shortcut_key="q"))
+    escolhas.append(
+        questionary.Choice(
+            title="Sair",
+            value="__sair__",
+            shortcut_key="q",
+            description=(
+                M.SAIDA_AVISO
+                if estado.sessao_ativa or estado.erro_estado
+                else M.SAIDA_SEM_SESSAO
+            ),
+        )
+    )
     return escolhas, escolha_padrao
 
 
@@ -3285,10 +3994,12 @@ def _despachar_acao(con: Console, cli: Any, acao_id: str) -> str:
     estado = ler_estado_local()
     if acao_id == "init":
         return _executar_init(con, cli, estado)
-    if acao_id == "selecionar_gpu":
-        return _executar_gpu_modelo(con, estado)
+    if acao_id in ("selecionar_tarefa", "selecionar_gpu"):
+        return _executar_selecionar_tarefa(con, estado)
     if acao_id == "configure":
         return _executar_gpu_modelo(con, estado)
+    if acao_id == "hub":
+        return _executar_hub(con, cli, estado)
     if acao_id == "imagem":
         return _executar_imagem(con, cli, estado)
     if acao_id == "audio":
@@ -3296,6 +4007,9 @@ def _despachar_acao(con: Console, cli: Any, acao_id: str) -> str:
     if acao_id == "harness":
         return _executar_harness(con, cli, estado)
     if acao_id == "up":
+        # Com sessão ativa, o rótulo da opção 3 é "O que fazer agora?".
+        if estado.sessao_ativa:
+            return _executar_hub(con, cli, estado)
         return _executar_up(con, cli, estado)
     if acao_id == "status":
         return _executar_status(con, cli, estado)
@@ -3335,7 +4049,18 @@ def mostrar_menu(cli: Any) -> None:
                     style=_estilo_select(),
                     instruction=M.TECLAS_MENU,
                 ).ask()
-                if escolha is None or escolha == "__sair__":
+                if escolha is None:
+                    break
+                if escolha == "__sair__":
+                    if not estado.sessao_ativa and not estado.erro_estado:
+                        break
+                    decisao = _confirmar_saida_com_sessao(console, estado)
+                    if decisao == "cancelar":
+                        continue
+                    if decisao == "down":
+                        _executar_down(console, cli, estado, ask_next=False)
+                        if ler_estado_local().sessao_ativa:
+                            continue
                     break
                 acao_id = str(escolha)
             else:

@@ -85,7 +85,7 @@ def test_mostrar_menu_renderiza_com_config_invalida_e_explica_na_tela_4(monkeypa
     # O menu foi construído (as escolhas existem) mesmo com o TOML inválido.
     rotulos = [str(getattr(choice, "title", "")) for choice in escolhas]
     assert any("Verificar estado da sessão" in rotulo for rotulo in rotulos)
-    assert any("Selecionar GPU" in rotulo for rotulo in rotulos)
+    assert any("Selecionar Tarefa" in rotulo for rotulo in rotulos)
     assert "erro inesperado" not in saida
     assert "config.toml" in saida
     assert "line 1" in saida
