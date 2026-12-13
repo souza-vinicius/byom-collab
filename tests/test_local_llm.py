@@ -166,12 +166,16 @@ def test_build_server_command_cpu_vs_vulkan(tmp_path: Path):
     )
     assert "--host" in cpu_cmd and "127.0.0.1" in cpu_cmd
     assert "--jinja" in cpu_cmd
+    assert "--reasoning-format" not in cpu_cmd
+    assert cpu_cmd[cpu_cmd.index("--reasoning") + 1] == "off"
+    assert cpu_cmd[cpu_cmd.index("--reasoning-budget") + 1] == "0"
     assert cpu_cmd[cpu_cmd.index("-ngl") + 1] == "0"
     assert cpu_cmd[cpu_cmd.index("--threads") + 1] == "8"
 
     vk_cmd = local_llm.build_server_command(
         tmp_path / "llama-server", tmp_path / "m.gguf", backend="vulkan"
     )
+    assert vk_cmd[vk_cmd.index("--ctx-size") + 1] == "8192"
     assert vk_cmd[vk_cmd.index("-ngl") + 1] == "99"
 
 
@@ -349,3 +353,146 @@ async def test_complete_structured_e_astream_chat():
         )
     ]
     assert chunks == ["Oi ", "mundo"]
+
+
+@pytest.mark.asyncio
+async def test_complete_chat_with_tools_openai_e_xml_sem_thinking():
+    seen_payloads: list[dict] = []
+
+    def openai_handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content.decode()))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "",
+                            "reasoning_content": "Texto residual ignorado.",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "list_files",
+                                        "arguments": '{"path": "."}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "timings": {"predicted_per_second": 22.0},
+            },
+        )
+
+    mgr = local_llm.LocalRuntimeManager(port=4097)
+    res_qwen = mgr.complete_chat_with_tools(
+        [{"role": "user", "content": "liste"}],
+        model_id="qwen3.5-2b-q4km",
+        tools=[
+            {
+                "type": "function",
+                "function": {"name": "list_files", "description": "Lista", "parameters": {}},
+            }
+        ],
+        allowed_tool_names={"list_files"},
+        transport=httpx.MockTransport(openai_handler),
+    )
+    assert res_qwen.reasoning is None
+    assert res_qwen.tool_calls == [{"id": "call_1", "name": "list_files", "args": {"path": "."}}]
+    assert seen_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen_payloads[0]["stream"] is False
+    assert "tools" in seen_payloads[0]
+    assert "response_format" not in seen_payloads[0]
+
+    # SmolLM3 usa protocolo XML e descarta blocos <think> residuais.
+    async def xml_handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content.decode()))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "<think>Pensamento descartado.</think>\n"
+                                '<tool_call>\n{"name": "list_files", '
+                                '"arguments": {"path": "."}}\n</tool_call>\n'
+                                '<tool_call>\n{"name": "tool_fantasma", '
+                                '"arguments": {}}\n</tool_call>'
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    res_smol = await mgr.acomplete_chat_with_tools(
+        [{"role": "user", "content": "liste"}],
+        model_id="smollm3-3b-q4km",
+        tools=[
+            {
+                "type": "function",
+                "function": {"name": "list_files", "description": "Lista", "parameters": {}},
+            }
+        ],
+        allowed_tool_names={"list_files"},
+        transport=httpx.MockTransport(xml_handler),
+    )
+    assert res_smol.reasoning is None
+    assert "<think>" not in res_smol.content
+    assert len(res_smol.tool_calls) == 1
+    assert res_smol.tool_calls[0]["name"] == "list_files"
+    assert seen_payloads[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen_payloads[1]["stream"] is False
+    assert "tools" not in seen_payloads[1]
+
+
+@pytest.mark.asyncio
+async def test_acomplete_chat_with_tools_descarta_think_e_reasoning_residual():
+    seen_payloads: list[dict[str, object]] = []
+
+    async def json_handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content.decode()))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "reasoning_content": "Não deve ser propagado.",
+                            "content": "<think>Rascunho interno.</think>Resposta direta em PT-BR.",
+                        }
+                    }
+                ]
+            },
+        )
+
+    mgr = local_llm.LocalRuntimeManager(port=4098)
+    completion = await mgr.acomplete_chat_with_tools(
+        [{"role": "user", "content": "oi"}],
+        model_id="qwen3.5-2b-q4km",
+        tools=[
+            {
+                "type": "function",
+                "function": {"name": "list_files", "description": "Lista", "parameters": {}},
+            }
+        ],
+        allowed_tool_names={"list_files"},
+        transport=httpx.MockTransport(json_handler),
+    )
+
+    assert seen_payloads[0]["stream"] is False
+    assert seen_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert completion.reasoning is None
+    assert completion.content == "Resposta direta em PT-BR."
+
+
+def test_local_models_metadados_recomendacao():
+    qwen = local_llm.model_by_id("qwen3.5-2b-q4km")
+    smol = local_llm.model_by_id("smollm3-3b-q4km")
+    assert qwen.recommended is True
+    assert qwen.recommendation_note.strip()
+    assert smol.recommended is False
+    assert smol.recommendation_note.strip()

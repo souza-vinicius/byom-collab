@@ -583,30 +583,27 @@ def build_tools(
         ]
         return ordered
 
-    # Perfil `lean_local` (2B-3B): superfície enxuta para alta confiabilidade no JSON Schema.
+    # Perfil `lean_local` (2B-3B): no máximo 5 ferramentas por contexto.
     selected: list[BaseTool] = [byom_tools["byom_status"]]
     if colab_runtime == "image":
         selected.extend([media_tools["generate_image"], media_tools["edit_image"]])
+        if ctx.workspace is not None:
+            ws_tools = make_workspace_tools(ctx, include_fs=True)
+            selected.extend([ws_tools["list_files"], ws_tools["read_file"]])
+        else:
+            selected.append(byom_tools["byom_list_models"])
     elif colab_runtime == "tts":
         selected.extend([media_tools["generate_audio"], media_tools["list_audio_voices"]])
-    else:
-        selected.extend(
-            [
-                media_tools["generate_image"],
-                media_tools["generate_audio"],
-                byom_tools["byom_list_models"],
-            ]
-        )
-
-    if ctx.workspace is not None:
+        if ctx.workspace is not None:
+            ws_tools = make_workspace_tools(ctx, include_fs=True)
+            selected.extend([ws_tools["list_files"], ws_tools["read_file"]])
+    elif ctx.workspace is not None:
         ws_tools = make_workspace_tools(ctx, include_fs=True)
         selected.extend(
             [
                 ws_tools["list_files"],
                 ws_tools["read_file"],
-                ws_tools["search_files"],
                 ws_tools["write_file"],
-                ws_tools["edit_file"],
                 ws_tools["run_command"],
             ]
         )
