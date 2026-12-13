@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from byom import cli
-
 ROOT = Path(__file__).resolve().parent.parent
 WORKER = ROOT / "worker"
 LOCK = WORKER / "requirements.lock"
@@ -91,5 +89,7 @@ def test_bootstrap_falha_quando_o_runtime_morre_no_startup():
 
 
 def test_lock_vai_no_bundle_do_worker():
-    assert "requirements.lock" in cli.WORKER_FILES
-    assert "requirements.txt" in cli.WORKER_FILES
+    from byom import session
+
+    assert "requirements.lock" in session.WORKER_FILES
+    assert "requirements.txt" in session.WORKER_FILES

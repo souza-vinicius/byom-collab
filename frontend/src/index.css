@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #020617;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+  }
+}
+
+.byom-markdown p {
+  margin-bottom: 0.5rem;
+  line-height: 1.6;
+}
+
+.byom-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.byom-markdown ul,
+.byom-markdown ol {
+  margin: 0.5rem 0 0.5rem 1.25rem;
+}
+
+.byom-markdown ul {
+  list-style: disc;
+}
+
+.byom-markdown ol {
+  list-style: decimal;
+}
+
+.byom-markdown code {
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(51, 65, 85, 0.8);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.85em;
+  color: #7dd3fc;
+}
+
+.byom-markdown a {
+  color: #38bdf8;
+  text-decoration: underline;
+}
