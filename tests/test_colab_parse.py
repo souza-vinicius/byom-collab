@@ -191,6 +191,27 @@ def test_new_classifica_503_como_indisponibilidade_do_backend(monkeypatch):
         colab.new("byom-test", "L4")
 
 
+def test_new_classifica_backend_returned_http_503_como_indisponibilidade(monkeypatch):
+    """A CLI nova imprime `Backend returned HTTP 503`, sem `Service Unavailable`."""
+
+    def failing_run(args, **kwargs):
+        raise colab.ColabCliError(
+            "`colab new -s byom-ba94baa1 --gpu L4` failed (exit code 1): "
+            "[colab] Backend returned HTTP 503 while allocating L4. If this is a "
+            "newly entitled or first-time Colab account, open "
+            "https://colab.research.google.com/ once in a browser to accept the "
+            "Colab Terms of Service. Otherwise, capacity for this runtime may be "
+            "temporarily unavailable; wait and retry, try another accelerator, or "
+            "check `colab sessions`."
+        )
+
+    monkeypatch.setattr(colab, "run", failing_run)
+    monkeypatch.setattr(colab, "sessions", list)
+
+    with pytest.raises(colab.ColabBackendUnavailable):
+        colab.new("byom-ba94baa1", "L4")
+
+
 @pytest.mark.parametrize(
     ("mensagem", "tipo"),
     [

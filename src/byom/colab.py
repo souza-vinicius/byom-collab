@@ -86,6 +86,14 @@ _BACKEND_UNAVAILABLE_MARKERS = (
     "service unavailable",
     "bad gateway",
     "gateway timeout",
+    # A CLI nova do Colab imprime o status direto, sem a reason phrase:
+    # "[colab] Backend returned HTTP 503 while allocating L4."
+    "backend returned http 502",
+    "backend returned http 503",
+    "backend returned http 504",
+    "http 502 while allocating",
+    "http 503 while allocating",
+    "http 504 while allocating",
 )
 _ALLOCATION_REFUSED_MARKERS = ("allocation refused (precondition failed)",)
 _ACCELERATOR_REJECTED_MARKERS = ("backend rejected accelerator",)
