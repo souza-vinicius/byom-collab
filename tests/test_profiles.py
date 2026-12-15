@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -8,9 +9,8 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
-from byom import catalog, cli, config, opencode
+from byom import catalog, config, opencode, session
 
 PROFILE_IDS = {
     "qwen3.8-27b-32k",
@@ -56,6 +56,8 @@ PROFILE_IDS = {
     "qwen4-35b-a3b-sc117-q6",
     "qwen-image-2.1-omni-uncensored-q4km",
     "qwen-image-2.1-omni-uncensored-q8",
+    "flux-3-image-klein-q5k",
+    "flux-3-image-klein-bf16",
 }
 
 #: Perfis que não entram nos aliases do OpenCode: imagem e TTS não conversam.
@@ -66,6 +68,8 @@ NON_CHAT_PROFILE_IDS = {
     "qwen-image-2.1-turbo-uncensored-q8",
     "qwen-image-2.1-omni-uncensored-q4km",
     "qwen-image-2.1-omni-uncensored-q8",
+    "flux-3-image-klein-q5k",
+    "flux-3-image-klein-bf16",
     "qwen3-tts-0.6b-customvoice",
     "qwen3-tts-1.7b-customvoice",
 }
@@ -112,12 +116,11 @@ def test_load_profile_rejects_path_input():
         raise AssertionError("path-like profile ID should be rejected")
 
 
-def test_configure_cli_saves_selected_profile():
-    result = CliRunner().invoke(cli.app, ["configure", "--profile", "qwen3.8-27b-32k"])
+def test_configure_saves_selected_profile():
+    result = session.configure_profile("qwen3.8-27b-32k")
 
-    assert result.exit_code == 0, result.output
-    assert "byom/qwen3.8-27b-32k" in result.output
-    assert "standard memory" in result.output
+    assert result.profile.opencode_model == "byom/qwen3.8-27b-32k"
+    assert result.cfg.gpu_high_mem is False
     saved = config.load_config()
     assert saved.profile == "qwen3.8-27b-32k"
     assert saved.max_model_len == 32768
@@ -129,7 +132,7 @@ def test_worker_payload_and_command_use_profile_values(tmp_path: Path):
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
 
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
@@ -140,7 +143,7 @@ def test_worker_payload_and_command_use_profile_values(tmp_path: Path):
 
     session_file = tmp_path / "session.json"
     session_file.write_text(json.dumps(payload), encoding="utf-8")
-    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    command_script = Path(session.worker_dir()) / "build_vllm_command.py"
     result = subprocess.run(
         [sys.executable, str(command_script), str(session_file)],
         check=True,
@@ -151,6 +154,9 @@ def test_worker_payload_and_command_use_profile_values(tmp_path: Path):
     assert "--max-model-len" in args
     assert args[args.index("--max-model-len") + 1] == "32768"
     assert args[args.index("--served-model-name") + 1] == "qwen3.8-27b"
+    assert args[args.index("--revision") + 1] == (
+        "7908d42a71077a5e4dc458f273682b12dfe384a0"
+    )
     assert "--tool-call-parser" in args
 
 
@@ -192,7 +198,7 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
 
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
@@ -210,7 +216,7 @@ def test_perfil_qwen4_leva_engram_mtp_e_visao_para_o_payload(tmp_path: Path):
 
     session_file = tmp_path / "session.json"
     session_file.write_text(json.dumps(payload), encoding="utf-8")
-    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    command_script = Path(session.worker_dir()) / "build_vllm_command.py"
     result = subprocess.run(
         [sys.executable, str(command_script), str(session_file)],
         check=True,
@@ -255,13 +261,13 @@ def test_perfis_qwen4_uncensored_aplicam_flags_tunadas_e_mtp_probabilistico(
     config.apply_profile(cfg, profile_id)
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
     session_file = tmp_path / "session.json"
     session_file.write_text(json.dumps(payload), encoding="utf-8")
-    command_script = Path(cli._worker_dir()) / "build_vllm_command.py"
+    command_script = session.worker_dir() / "build_vllm_command.py"
     result = subprocess.run(
         [sys.executable, str(command_script), str(session_file)],
         check=True,
@@ -319,7 +325,7 @@ def test_payload_da_sessao_propagas_propriedades_do_modelo(
     tar_path = tmp_path / "worker.tar.gz"
     state = config.State(session="s", endpoint="", nonce="test", created_at="now")
 
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
@@ -333,6 +339,86 @@ def test_payload_da_sessao_propagas_propriedades_do_modelo(
         model_id, _variant_id = config.active_catalog_ref(cfg)
         assert payload["generation_defaults"] == catalog.model_by_id(model_id).generation_defaults
         assert "steps" not in (payload["worker"] or {})
+
+
+def test_todos_os_perfis_de_peso_pinam_revisao_sha_completa():
+    """Repo mutável não pode ser a única âncora de um perfil do catálogo."""
+    for profile in config.available_profiles():
+        repos = profile.model_repositories()
+        if not repos:
+            continue
+        for repo, revision in repos.items():
+            assert re.fullmatch(r"[0-9a-f]{40}", revision), (profile.id, repo, revision)
+        mapping = (profile.worker or {}).get("model_revisions") or {}
+        assert set(mapping) <= set(repos), profile.id
+
+
+def test_revision_for_usa_atalho_no_repo_principal_e_mapa_nos_auxiliares():
+    profile = config.load_profile("qwen-image-2.1-q4km")
+    worker = profile.worker or {}
+    primary = profile.primary_model_repo()
+
+    assert primary == "leejet/Qwen-Image-2.1-GGUF"
+    assert profile.revision_for(primary) == worker["model_revision"]
+    assert profile.revision_for("Comfy-Org/Qwen-Image-2.1") == (
+        worker["model_revisions"]["Comfy-Org/Qwen-Image-2.1"]
+    )
+    assert profile.revision_for("org/nao-usado") == "main"
+
+
+def test_perfil_recusa_revisao_que_nao_e_sha_completo(tmp_path: Path):
+    pasta = tmp_path / "profiles"
+    pasta.mkdir()
+    texto = _STRATA_TOML.format(kv="fp8", extra='model_revision = "main"')
+    (pasta / "revisao-invalida.toml").write_text(texto, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="model_revision"):
+        config.available_profiles(pasta)
+
+
+def test_perfil_recusa_mapa_de_revisoes_invalido(tmp_path: Path):
+    pasta = tmp_path / "profiles"
+    pasta.mkdir()
+    extra = '[worker.model_revisions]\n"org/repo" = "abc"'
+    texto = _STRATA_TOML.format(kv="fp8", extra=extra)
+    (pasta / "mapa-invalido.toml").write_text(texto, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="revision"):
+        config.available_profiles(pasta)
+
+
+def test_perfil_flux3_leva_tres_papeis_e_dezesseis_passos(tmp_path: Path):
+    """FLUX.3 não tem `vision`: o encoder Qwen3-VL vai em `--llm`, não em `--llm_vision`."""
+    cfg = config.Config()
+    config.apply_profile(cfg, "flux-3-image-klein-q5k")
+    tar_path = tmp_path / "worker.tar.gz"
+    state = config.State(session="s", endpoint="", nonce="test", created_at="now")
+
+    session.build_worker_tar(cfg, state, tar_path)
+
+    with tarfile.open(tar_path, "r:gz") as archive:
+        payload = json.load(archive.extractfile("session.json"))
+    assert payload["runtime"] == "image"
+    assert payload["generation_defaults"] == {
+        "steps": 16,
+        "guidance": 1.0,
+        "sample_method": "euler",
+    }
+    assert payload["image_roles"] == {
+        "diffusion": (
+            "AtomicChat/FLUX-3-Image-Klein-GGUF::FLUX-3-Image-Klein-AD-Q5_K.gguf"
+        ),
+        "vae": "AtomicChat/FLUX-3-Image-Klein-GGUF::vae/ae.safetensors",
+        "text_encoder": (
+            "AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF::"
+            "Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf"
+        ),
+    }
+    assert "vision" not in payload["image_roles"]
+    assert payload["worker"]["binary_dir"] == "sdcpp"
+    assert payload["worker"]["binary_sha256"] == (
+        "5129f05af93cac94f6e6182007ff9b18284fbea71f930f4b93360bc5a35d50a1"
+    )
 
 
 # ---------------------------------------------------------------------------

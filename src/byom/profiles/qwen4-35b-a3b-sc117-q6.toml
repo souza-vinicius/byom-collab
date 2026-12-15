@@ -27,6 +27,7 @@ reasoning_parser = "qwen3"
 binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/llama-b13084-bin-ubuntu-cuda-12.8-x64.tar.gz"
 binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
+model_revision = "4506910f25535c114bb2139213518677e6c1335e"
 model_repo = "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF"
 model_patterns = [
   "UD-Q6_K_XL/*-00001-of-00002.gguf",

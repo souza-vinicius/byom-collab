@@ -29,6 +29,7 @@ binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b13084/lla
 binary_sha256 = "c409b89ec1355db2ea62336e5836babb85a1e42a42eaf5666c90d9d8147b07ec"
 binary_dir = "llama.cpp"
 model_repo = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+model_revision = "95e7771c7eddf10c46201b6f425bf03d353b175c"
 model_patterns = [
   "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf",
   "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf",

@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -279,6 +280,60 @@ class Profile:
             return self.settings[key]
         return getattr(Config(), key)
 
+    def model_repositories(self) -> dict[str, str]:
+        """Repos HF baixados pelo worker, com a revisão efetiva de cada um.
+
+        O `model_revision` é o atalho da revisão principal (o `model_repo` do
+        llama-cpp/strata ou o papel `diffusion` da imagem). Repos auxiliares de
+        imagem (VAE, encoder, visão) entram em `[worker.model_revisions]`.
+        """
+        worker = self.worker or {}
+        repos: set[str] = set()
+        model_repo = worker.get("model_repo")
+        if isinstance(model_repo, str) and model_repo:
+            repos.add(model_repo)
+        roles = worker.get("image_roles")
+        if isinstance(roles, dict):
+            for spec in roles.values():
+                if isinstance(spec, str) and "::" in spec:
+                    repos.add(spec.split("::", 1)[0])
+        if self.runtime in ("vllm", "tts"):
+            model = self.settings.get("model")
+            if isinstance(model, str) and "/" in model:
+                repos.add(model)
+        return {repo: self.revision_for(repo) for repo in sorted(repos)}
+
+    def primary_model_repo(self) -> str:
+        """Repo que recebe o atalho `[worker].model_revision`."""
+        worker = self.worker or {}
+        model_repo = worker.get("model_repo")
+        if isinstance(model_repo, str) and model_repo:
+            return model_repo
+        roles = worker.get("image_roles")
+        if isinstance(roles, dict):
+            diffusion = roles.get("diffusion")
+            if isinstance(diffusion, str) and "::" in diffusion:
+                return diffusion.split("::", 1)[0]
+        if self.runtime in ("vllm", "tts"):
+            model = self.settings.get("model")
+            if isinstance(model, str) and "/" in model:
+                return model
+        return ""
+
+    def revision_for(self, repo: str) -> str:
+        """Revisão fixada para `repo`; `main` só para perfis legados."""
+        worker = self.worker or {}
+        revisions = worker.get("model_revisions")
+        if isinstance(revisions, dict):
+            declared = revisions.get(repo)
+            if isinstance(declared, str) and declared:
+                return declared
+        if repo == self.primary_model_repo():
+            declared = worker.get("model_revision")
+            if isinstance(declared, str) and declared:
+                return declared
+        return "main"
+
 
 #: Chaves aceitas na tabela [worker] de um perfil. Valores são strings ou
 #: listas de strings; nada é interpretado como código.
@@ -293,6 +348,8 @@ WORKER_FIELDS = frozenset(
         "binary_asset",
         "model_repo",
         "model_patterns",
+        "model_revision",
+        "model_revisions",
         "image_roles",
         "main_pattern",
         "mmproj_pattern",
@@ -423,6 +480,11 @@ IMAGE_ROLES = ("diffusion", "vae", "text_encoder", "vision")
 
 #: Papéis exigidos para gerar imagem. `vision` só é exigido em `/v1/images/edits`.
 REQUIRED_IMAGE_ROLES = ("diffusion", "vae", "text_encoder")
+
+#: Revisão de repo HF: SHA completo de 40 hex. Branch ou tag não serve para
+#: congelar o perfil; `main` continua aceito apenas como fallback de perfis
+#: antigos que ainda não declaram `model_revision`.
+MODEL_REVISION_RE = re.compile(r"[0-9a-f]{40}")
 
 PROFILE_FIELDS = frozenset(
     {
@@ -801,6 +863,30 @@ def available_profiles(directory: Path | None = None) -> list[Profile]:
                         f"Invalid [worker].flash_attn in {path.name}: {value!r}; "
                         "expected true or false"
                     )
+                continue
+            if key == "model_revision":
+                if not isinstance(value, str) or not MODEL_REVISION_RE.fullmatch(value):
+                    raise ValueError(
+                        f"Invalid [worker].model_revision in {path.name}: {value!r}; "
+                        "expected a full 40-character lowercase SHA"
+                    )
+                continue
+            if key == "model_revisions":
+                if not isinstance(value, dict) or not value:
+                    raise ValueError(
+                        f"profile {path.name}: [worker.model_revisions] must be a non-empty table"
+                    )
+                for repo, sha in value.items():
+                    if not isinstance(repo, str) or "/" not in repo:
+                        raise ValueError(
+                            f"Invalid repo in [worker.model_revisions] of {path.name}: "
+                            f"{repo!r}; expected 'org/repo'"
+                        )
+                    if not isinstance(sha, str) or not MODEL_REVISION_RE.fullmatch(sha):
+                        raise ValueError(
+                            f"Invalid revision for {repo} in {path.name}: {sha!r}; "
+                            "expected a full 40-character lowercase SHA"
+                        )
                 continue
             if key == "image_roles":
                 if not isinstance(value, dict) or not value:

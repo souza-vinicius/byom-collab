@@ -13,3 +13,4 @@ build/
 uv.lock
 PRD.md
 .coverage
+frontend/node_modules/

@@ -22,8 +22,11 @@ from pathlib import Path, PurePosixPath
 BYOM_DIR = Path("/content/byom")
 MODEL_DIR = BYOM_DIR / "models"
 MANIFEST = BYOM_DIR / "runtime_manifest.json"
-HF_API = "https://huggingface.co/api/models/{repo}/tree/main?recursive=true&expand=false"
-HF_RESOLVE = "https://huggingface.co/{repo}/resolve/main/{path}"
+HF_API = (
+    "https://huggingface.co/api/models/{repo}/tree/{revision}"
+    "?recursive=true&expand=false"
+)
+HF_RESOLVE = "https://huggingface.co/{repo}/resolve/{revision}/{path}"
 
 #: Papéis de imagem e a flag do sd-server que carrega cada um. Confirmado na
 #: documentação da build fixada (`master-1106-532d2c1`):
@@ -169,12 +172,33 @@ def find_binary(root: Path, name: str) -> Path:
     return stable
 
 
-def hf_files(repo: str) -> list[str]:
+def _revision_for(worker: dict, repo: str) -> str:
+    """Revisão fixada do repo; `main` só para perfis legados."""
+    revisions = worker.get("model_revisions")
+    if isinstance(revisions, dict):
+        declared = revisions.get(repo)
+        if isinstance(declared, str) and declared:
+            return declared
+    primary = worker.get("model_repo")
+    if not primary:
+        roles = worker.get("image_roles")
+        if isinstance(roles, dict):
+            diffusion = roles.get("diffusion")
+            if isinstance(diffusion, str) and "::" in diffusion:
+                primary = diffusion.split("::", 1)[0]
+    if repo == primary:
+        declared = worker.get("model_revision")
+        if isinstance(declared, str) and declared:
+            return declared
+    return "main"
+
+
+def hf_files(repo: str, revision: str = "main") -> list[str]:
     """Liste arquivos de um repo HF fixado, sem baixar modelo nesta etapa."""
-    return [entrada["path"] for entrada in hf_entries(repo)]
+    return [entrada["path"] for entrada in hf_entries(repo, revision)]
 
 
-def hf_entries(repo: str) -> list[dict]:
+def hf_entries(repo: str, revision: str = "main") -> list[dict]:
     """Tree de um repo HF fixado, com tamanho e o sha256 do LFS quando existe.
 
     O `lfs.oid` que a API devolve para um arquivo versionado no LFS **é** o
@@ -184,7 +208,9 @@ def hf_entries(repo: str) -> list[dict]:
     """
     if "/" not in repo:
         raise ValueError(f"Invalid model repo: {repo!r}")
-    with urllib.request.urlopen(HF_API.format(repo=repo), timeout=60) as response:
+    with urllib.request.urlopen(
+        HF_API.format(repo=repo, revision=revision), timeout=60
+    ) as response:
         payload = json.load(response)
     if not isinstance(payload, list):
         raise ValueError(f"Unexpected HF tree response for {repo}")
@@ -329,6 +355,7 @@ def _prepare_strata(worker: dict) -> dict:
     model_repo = str(worker.get("model_repo") or "").strip()
     if "/" not in model_repo:
         raise ValueError(f"model_repo inválido para o runtime strata: {model_repo!r}")
+    revision = _revision_for(worker, model_repo)
     pack_pattern = str(worker.get("pack_pattern") or "").strip()
     if not pack_pattern:
         raise ValueError("runtime strata requires pack_pattern (e.g. Inkling-2-Mini-SQ-10.strata)")
@@ -382,10 +409,13 @@ def _prepare_strata(worker: dict) -> dict:
 
     sums_name = str(worker.get("sums_pattern") or "SHA256SUMS.txt").strip()
     sums_path = _safe_join(MODEL_DIR / model_repo, sums_name)
-    download(HF_RESOLVE.format(repo=model_repo, path=sums_name), sums_path)
+    download(
+        HF_RESOLVE.format(repo=model_repo, revision=revision, path=sums_name),
+        sums_path,
+    )
     sums = parse_sums(sums_path.read_text(encoding="utf-8"))
 
-    entradas = hf_entries(model_repo)
+    entradas = hf_entries(model_repo, revision)
     pack_path = match_file([entrada["path"] for entrada in entradas], pack_pattern)
     esperado = sums.get(PurePosixPath(pack_path).name, "")
     fonte = "SHA256SUMS.txt"
@@ -403,7 +433,11 @@ def _prepare_strata(worker: dict) -> dict:
         )
 
     destino = _safe_join(MODEL_DIR / model_repo, pack_path)
-    download(HF_RESOLVE.format(repo=model_repo, path=pack_path), destino, esperado)
+    download(
+        HF_RESOLVE.format(repo=model_repo, revision=revision, path=pack_path),
+        destino,
+        esperado,
+    )
 
     # Tokenizer ao lado do pack: o servidor do control monta o `vocab.json` a
     # partir destes dois arquivos (o pack não traz `tokenizer_json`, e o CPython
@@ -412,7 +446,7 @@ def _prepare_strata(worker: dict) -> dict:
     for nome in STRATA_TOKENIZER_FILES:
         if nome in caminhos:
             download(
-                HF_RESOLVE.format(repo=model_repo, path=nome),
+                HF_RESOLVE.format(repo=model_repo, revision=revision, path=nome),
                 _safe_join(MODEL_DIR / model_repo, nome),
             )
 
@@ -459,7 +493,8 @@ def prepare(session_file: Path) -> dict:
     if runtime == "llama-cpp":
         if not model_repo:
             raise ValueError("model_repo is required for llama-cpp")
-        paths = hf_files(model_repo)
+        revision = _revision_for(worker, model_repo)
+        paths = hf_files(model_repo, revision)
         resolved: dict[str, str] = {}
         # O drafter de uma spec pode morar dentro dela (`[worker.spec]
         # drafter_pattern`) ou no `[worker]` (atalho `dspark`): os dois baixam
@@ -480,7 +515,9 @@ def prepare(session_file: Path) -> dict:
             match_file(paths, str(pattern)) for pattern in worker.get("model_patterns", [])
         }
         for path in sorted(wanted):
-            url = HF_RESOLVE.format(repo=model_repo, path=path)
+            url = HF_RESOLVE.format(
+                repo=model_repo, revision=revision, path=path
+            )
             download(url, _model_path(MODEL_DIR / model_repo, path))
         manifest = {
             "runtime": runtime,
@@ -501,9 +538,14 @@ def prepare(session_file: Path) -> dict:
         if "::" not in spec:
             raise ValueError(f"Invalid image model spec: {spec!r}")
         repo, pattern = spec.split("::", 1)
-        path = match_file(hf_files(repo), pattern)
+        revision = _revision_for(worker, repo)
+        paths = hf_files(repo, revision)
+        path = match_file(paths, pattern)
         target = _safe_join(MODEL_DIR / repo, path)
-        download(HF_RESOLVE.format(repo=repo, path=path), target)
+        download(
+            HF_RESOLVE.format(repo=repo, revision=revision, path=path),
+            target,
+        )
         downloaded.append(f"{repo}::{path}")
         return str(target)
 

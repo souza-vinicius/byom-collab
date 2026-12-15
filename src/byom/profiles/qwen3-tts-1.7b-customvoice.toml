@@ -18,6 +18,7 @@ gpu_memory_utilization = 0.3
 enable_auto_tool_choice = false
 
 [worker]
+model_revision = "0c0e3051f131929182e2c023b9537f8b1c68adfe"
 deploy_config = "qwen3_tts.yaml"
 trust_remote_code = true
 vllm_omni_spec = "vllm-omni==0.34.0"

@@ -191,6 +191,27 @@ def test_new_classifica_503_como_indisponibilidade_do_backend(monkeypatch):
         colab.new("byom-test", "L4")
 
 
+def test_new_classifica_backend_returned_http_503_como_indisponibilidade(monkeypatch):
+    """A CLI nova imprime `Backend returned HTTP 503`, sem `Service Unavailable`."""
+
+    def failing_run(args, **kwargs):
+        raise colab.ColabCliError(
+            "`colab new -s byom-ba94baa1 --gpu L4` failed (exit code 1): "
+            "[colab] Backend returned HTTP 503 while allocating L4. If this is a "
+            "newly entitled or first-time Colab account, open "
+            "https://colab.research.google.com/ once in a browser to accept the "
+            "Colab Terms of Service. Otherwise, capacity for this runtime may be "
+            "temporarily unavailable; wait and retry, try another accelerator, or "
+            "check `colab sessions`."
+        )
+
+    monkeypatch.setattr(colab, "run", failing_run)
+    monkeypatch.setattr(colab, "sessions", list)
+
+    with pytest.raises(colab.ColabBackendUnavailable):
+        colab.new("byom-ba94baa1", "L4")
+
+
 @pytest.mark.parametrize(
     ("mensagem", "tipo"),
     [
@@ -384,9 +405,7 @@ def test_lista_realmente_vazia_continua_devolvendo_lista_vazia(monkeypatch):
 
 def test_down_nao_limpa_state_quando_o_parse_falha(tmp_path, monkeypatch):
     """Formato desconhecido não é prova de que a VM morreu."""
-    from typer.testing import CliRunner
-
-    from byom import cli, config
+    from byom import config, session
 
     monkeypatch.setenv("BYOM_CONFIG_DIR", str(tmp_path / "byom"))
     config.save_config(config.Config())
@@ -404,10 +423,11 @@ def test_down_nao_limpa_state_quando_o_parse_falha(tmp_path, monkeypatch):
         ),
     )
 
-    resultado = CliRunner().invoke(cli.app, ["down"])
+    eventos: list[session.SessionEvent] = []
+    confirmed = session.stop_session(config.Config(), emit=eventos.append)
 
-    assert resultado.exit_code == 1
-    assert "could not confirm" in resultado.output
+    assert confirmed is False
+    assert any("could not confirm" in e.message for e in eventos)
     estado = config.load_state()
     assert estado is not None and estado.session == "byom-viva"
 

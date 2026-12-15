@@ -120,6 +120,17 @@ GENERATION_SOURCE_IMAGE_OMNI = (
     "guidance -> sample_params.guidance.txt_cfg"
 )
 
+GENERATION_SOURCE_IMAGE_FLUX3 = (
+    "https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/flux3.md "
+    "(2026-12-08): o Klein destilado usa 16 passos, CFG 1.0, sampler `euler` e a "
+    "agenda padrão do BFL (time shift 6.93), sem lista de sigmas; "
+    "https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF (2026-12-08) repete "
+    "os mesmos valores. O build fixado `master-982-0518b34` (2026-11-15) é "
+    "posterior ao suporte day-0 a FLUX.3 (2026-10-16) e atende o mínimo "
+    "`master-968-8cd731e`; o sd-server recebe os parâmetros via "
+    "`sd_cpp_extra_args` (sample_steps, guidance.txt_cfg, sample_method)."
+)
+
 GENERATION_DEFAULT_FIELDS = frozenset({"steps", "guidance", "sample_method", "custom_sigmas"})
 GENERATION_REQUIRED_DEFAULT_FIELDS = frozenset({"steps", "guidance"})
 
@@ -421,6 +432,10 @@ QWEN4_SOURCE = "https://unsloth.ai/docs/models/qwen4"
 GEMMA4_SOURCE = "https://unsloth.ai/docs/models/gemma-4.md"
 MUSE_SOURCE = "https://unsloth.ai/docs/models/muse-glimmer.md"
 IMAGE_SOURCE = "https://unsloth.ai/docs/models/qwen-image-2.1.md"
+FLUX3_SOURCE = (
+    "https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF "
+    "(card e árvore de arquivos consultados em 2026-12-08)"
+)
 TTS_SOURCE = (
     "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice "
     "(card e árvore de arquivos consultados em 2026-11-27)"
@@ -558,6 +573,12 @@ PROVIDER_SOURCES: dict[str, str] = {
         "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized "
         "(2026-12-04): repo oficial da ChatR Labs; o card declara base "
         "Qwen/Qwen-Image-2.1 e licença Qwen RESEARCH (não comercial)"
+    ),
+    "flux-3-image-klein": (
+        "https://huggingface.co/black-forest-labs/flux-3-image-klein (2026-12-08): "
+        "repo oficial da Black Forest Labs; o card da AtomicChat descreve o modelo "
+        "como 'Black Forest Labs' 5.6B text-to-image and editing model' e declara "
+        "`base_model: black-forest-labs/flux-3-image-klein`"
     ),
     "qwen3-tts": (
         "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice (2026-11-27) é "
@@ -1263,6 +1284,62 @@ MODELS: tuple[ModelEntry, ...] = (
         generation_source=GENERATION_SOURCE_IMAGE_OMNI,
     ),
     ModelEntry(
+        "flux-3-image-klein", "FLUX.3 Image Klein", "image",
+        (
+            Variant("q5k", "AD-Q5_K + encoder Q8_0", 8.43, 0, "T4",
+                    notes=("AtomicChat (consultado em 2026-12-08): "
+                           "`FLUX-3-Image-Klein-AD-Q5_K.gguf` tem 4.436.515.808 B = "
+                           "4,13 GiB; o encoder uncensored "
+                           "`Qwen3-VL-4B-Instruct-Uncensored-Q8_0.gguf` tem "
+                           "4.280.406.288 B = 3,99 GiB; o VAE `vae/ae.safetensors` "
+                           "tem 336.211.292 B = 0,31 GiB.",
+                           "Soma dos três: 9.053.133.388 B = 8,43 GiB; + 2 de "
+                           "runtime + 1,0 de folga = 11,43 <= 15 GiB utilizáveis "
+                           "da T4.",
+                           "Não há projetor de visão separado: o pipeline do "
+                           "FLUX.3 usa as imagens de referência da edição sem "
+                           "`--llm_vision`.",
+                           "Não medido no Colab.")),
+            Variant("bf16", "BF16 + encoder BF16", 18.15, 0, "L4",
+                    notes=("AtomicChat (consultado em 2026-12-08): "
+                           "`FLUX-3-Image-Klein-BF16.gguf` tem 11.097.398.240 B = "
+                           "10,33 GiB; o encoder "
+                           "`Qwen3-VL-4B-Instruct-Uncensored-BF16.gguf` tem "
+                           "8.051.286.688 B = 7,50 GiB; o VAE tem 0,31 GiB.",
+                           "Soma dos três: 19.484.896.220 B = 18,15 GiB; + 2 de "
+                           "runtime + 1,2 de folga = 21,35 <= 24 GiB da L4; a T4 "
+                           "(15 GiB utilizáveis) não comporta.",
+                           "Não medido no Colab.")),
+        ),
+        FLUX3_SOURCE,
+        provider="Black Forest Labs",
+        notes=(
+            "Modelo de difusão de 5,6B (geração e edição) servido pelo sd-server "
+            "em POST /v1/images/generations — NÃO é /v1/chat/completions.",
+            "Klein é destilado para 16 passos e CFG 1.0 com sampler `euler`; a "
+            "agenda padrão do BFL (time shift 6.93) não precisa de lista de sigmas. "
+            "O gateway injeta os três valores em `sd_cpp_extra_args`.",
+            "Encoder de texto: Qwen3-VL-4B-Instruct uncensored da AtomicChat "
+            "(FLUX-3-Image-Klein-TE-Uncensored-GGUF); os perfis usam a variante "
+            "Q8_0 ou BF16, e o VAE `vae/ae.safetensors` vem do repo do modelo de "
+            "difusão.",
+            "Licença FLUX Kommunity: os pesos e o VAE permitem uso não comercial; "
+            "o card da AtomicChat registra uso comercial dos outputs para "
+            "Qualifying Users com receita anual abaixo de US$ 5 milhões. O "
+            "encoder de texto é Apache-2.0.",
+            "O repo publica Q8_0, AD-Q5_K, AD-Q4_K e BF16; o catálogo serve "
+            "Q5_K na T4 e BF16 na L4. O upsampler de prompt (Qwen3.5 9B) é um "
+            "modelo separado, não usado pelo sd-server; ele ficaria no runtime "
+            "`llama-cpp`, não neste.",
+            "Edição com imagens de referência existe no sd.cpp (`-r`, até 10), "
+            "mas o gateway ainda exige o papel `vision` para /v1/images/edits; "
+            "os perfis FLUX.3 não declaram `--llm_vision`, então a edição "
+            "responde 501. A geração não é afetada.",
+        ),
+        generation_defaults={"steps": 16, "guidance": 1.0, "sample_method": "euler"},
+        generation_source=GENERATION_SOURCE_IMAGE_FLUX3,
+    ),
+    ModelEntry(
         "qwen3-tts", "Qwen3-TTS", "tts",
         (
             Variant(
@@ -1446,6 +1523,16 @@ PROFILE_CONTEXTS: tuple[ProfileContext, ...] = (
                    "12,47 GiB de pesos (Q8_0 do denoiser 7,16 + encoder Qwen3-VL 8B "
                    "4,68 + VAE 0,63) + 1,08 de visão + 2 de runtime = 15,55, mais 1,2 "
                    "de folga = 16,75 <= 24 GiB da L4; a T4 não comporta."),
+    ProfileContext("flux-3-image-klein-q5k", "flux-3-image-klein", "q5k", 0, 1, "T4",
+                   "Modelo de difusão não tem janela autoregressiva; 1 é sentinela. "
+                   "8,43 GiB de pesos (AD-Q5_K 4,13 + encoder Q8_0 3,99 + VAE 0,31) "
+                   "+ 2 de runtime = 10,43, mais 1,0 de folga = 11,43 <= 15 GiB "
+                   "utilizáveis da T4."),
+    ProfileContext("flux-3-image-klein-bf16", "flux-3-image-klein", "bf16", 0, 1, "L4",
+                   "Modelo de difusão não tem janela autoregressiva; 1 é sentinela. "
+                   "18,15 GiB de pesos (BF16 10,33 + encoder BF16 7,50 + VAE 0,31) "
+                   "+ 2 de runtime = 20,15, mais 1,2 de folga = 21,35 <= 24 GiB da "
+                   "L4; a T4 (15 GiB utilizáveis) não comporta."),
     ProfileContext("qwen3-tts-0.6b-customvoice", "qwen3-tts", "0.6b-customvoice", 0, 1,
                    "T4", "TTS não tem janela de chat; 1 é sentinela. 2,32 GiB de pesos + "
                          "2 de runtime + 6 de pipeline = 10,32, mais 1,0 de folga = 11,32 "
@@ -2306,9 +2393,7 @@ def validate_catalog() -> None:
                     or method != method.strip()
                     or any(char.isspace() for char in method)
                 ):
-                    raise ValueError(
-                        f"Padrão de geração inválido: {model.id}:sample_method"
-                    )
+                    raise ValueError(f"Padrão de geração inválido: {model.id}:sample_method")
             if "custom_sigmas" in defaults:
                 sigmas = defaults["custom_sigmas"]
                 if (

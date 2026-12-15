@@ -11,11 +11,7 @@ import json
 import stat
 from pathlib import Path
 
-from typer.testing import CliRunner
-
-from byom import cli, colab, config, dsh, harness_state, opencode
-
-runner = CliRunner()
+from byom import colab, config, dsh, harness_state, opencode, session
 
 OPENCODE_ANTES = {"$schema": "https://opencode.ai/config.json", "model": "antigo/modelo"}
 DSH_ANTES = """\
@@ -101,7 +97,7 @@ def test_sem_registro_o_down_avisa_e_nao_altera_nada(tmp_path, monkeypatch):
     assert dsh_path.read_text(encoding="utf-8") == antes_dsh
 
 
-def test_down_da_cli_restaura_quando_a_sessao_e_encerrada(tmp_path, monkeypatch):
+def test_down_restaura_quando_a_sessao_e_encerrada(tmp_path, monkeypatch):
     opencode_path, dsh_path = _harnesses(tmp_path)
     cfg = _cfg()
     config.save_config(cfg)
@@ -111,27 +107,28 @@ def test_down_da_cli_restaura_quando_a_sessao_e_encerrada(tmp_path, monkeypatch)
     _apply_harness(cfg, opencode_path, dsh_path)
     monkeypatch.setattr(colab, "stop", lambda name: None)
     monkeypatch.setattr(colab, "is_allocated", lambda name, endpoint="": False)
-    monkeypatch.setattr(cli.remote, "Remote", lambda **kwargs: type(
+    monkeypatch.setattr(session.remote, "Remote", lambda **kwargs: type(
         "R", (), {"stop": lambda self: None}
     )())
 
-    resultado = runner.invoke(cli.app, ["down"])
+    eventos: list[session.SessionEvent] = []
+    confirmed = session.stop_session(cfg, emit=eventos.append)
 
-    assert resultado.exit_code == 0, resultado.output
-    assert "Harness config restored: OpenCode, dsh" in resultado.output
+    assert confirmed is True
+    assert any("Harness config restored: OpenCode, dsh" in e.message for e in eventos)
     assert json.loads(opencode_path.read_text(encoding="utf-8"))["model"] == "antigo/modelo"
     assert "provider: anthropic" in dsh_path.read_text(encoding="utf-8")
 
 
-def test_status_avisa_quando_nao_ha_registro(tmp_path, monkeypatch):
+def test_status_informa_quando_nao_ha_registro(tmp_path, monkeypatch):
     cfg = _cfg()
     config.save_config(cfg)
     monkeypatch.setattr(colab, "orphan_assignments", list)
 
-    resultado = runner.invoke(cli.app, ["status"])
+    snap = session.get_status(cfg)
 
-    assert resultado.exit_code == 0
-    assert "no harness record to restore" in resultado.output
+    assert snap.state is None
+    assert snap.harness_recorded is False
 
 
 def test_restore_e_idempotente_e_nao_quebra_arquivo_com_jsonc(tmp_path):

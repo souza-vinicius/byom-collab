@@ -1,0 +1,291 @@
+@import "tailwindcss";
+
+:root {
+  --surface-canvas: #ECEEEB;
+  --surface-panel: #F7F8F6;
+  --surface-raised: #FFFFFF;
+  --surface-sunken: #E2E5E0;
+
+  --ink-primary: #161A18;
+  --ink-secondary: #4A524E;
+  --ink-muted: #6E7772;
+
+  --border-subtle: #D6DAD4;
+  --border-strong: #B8BEB6;
+
+  --accent: #1C4ED8;
+  --accent-hover: #163FB0;
+  --accent-soft: #E7EEFC;
+  --accent-ink: #163B9E;
+
+  --status-ok: #147A4F;
+  --status-ok-bg: #E4F4EC;
+  --status-ok-border: #A7DEC3;
+
+  --status-warn: #B4690E;
+  --status-warn-bg: #FEF5E4;
+  --status-warn-border: #F2C97D;
+
+  --status-danger: #C4333B;
+  --status-danger-bg: #FDECEF;
+  --status-danger-border: #F1B2B8;
+
+  --surface-code: #F2F4F1;
+  --surface-code-header: #E6E9E4;
+  --ink-code: #1B201E;
+
+  --diff-add-bg: #E6F6ED;
+  --diff-add-ink: #0F5C3A;
+  --diff-del-bg: #FCE8EA;
+  --diff-del-ink: #9E1F27;
+  --diff-hunk-bg: #E7EEFC;
+  --diff-hunk-ink: #1C4ED8;
+}
+
+:root[data-theme="dark"] {
+  --surface-canvas: #14171A;
+  --surface-panel: #1B1F24;
+  --surface-raised: #23282E;
+  --surface-sunken: #111417;
+
+  --ink-primary: #EAECE9;
+  --ink-secondary: #A6AEA9;
+  --ink-muted: #747D78;
+
+  --border-subtle: #2A3037;
+  --border-strong: #3B434C;
+
+  --accent: #4E82F6;
+  --accent-hover: #6694F8;
+  --accent-soft: rgba(78, 130, 246, 0.14);
+  --accent-ink: #A6C3FD;
+
+  --status-ok: #38C186;
+  --status-ok-bg: rgba(56, 193, 134, 0.13);
+  --status-ok-border: rgba(56, 193, 134, 0.34);
+
+  --status-warn: #E5A93B;
+  --status-warn-bg: rgba(229, 169, 59, 0.13);
+  --status-warn-border: rgba(229, 169, 59, 0.38);
+
+  --status-danger: #F0646B;
+  --status-danger-bg: rgba(240, 100, 107, 0.13);
+  --status-danger-border: rgba(240, 100, 107, 0.36);
+
+  --surface-code: #111417;
+  --surface-code-header: #181C20;
+  --ink-code: #E4E7E4;
+
+  --diff-add-bg: rgba(56, 193, 134, 0.14);
+  --diff-add-ink: #7CE3B3;
+  --diff-del-bg: rgba(240, 100, 107, 0.15);
+  --diff-del-ink: #F8A5AA;
+  --diff-hunk-bg: rgba(78, 130, 246, 0.15);
+  --diff-hunk-ink: #9ABAFB;
+}
+
+@theme inline {
+  --color-canvas: var(--surface-canvas);
+  --color-panel: var(--surface-panel);
+  --color-raised: var(--surface-raised);
+  --color-sunken: var(--surface-sunken);
+
+  --color-ink: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+
+  --color-ok: var(--status-ok);
+  --color-ok-bg: var(--status-ok-bg);
+  --color-ok-border: var(--status-ok-border);
+
+  --color-warn: var(--status-warn);
+  --color-warn-bg: var(--status-warn-bg);
+  --color-warn-border: var(--status-warn-border);
+
+  --color-danger: var(--status-danger);
+  --color-danger-bg: var(--status-danger-bg);
+  --color-danger-border: var(--status-danger-border);
+
+  --color-code: var(--surface-code);
+  --color-code-header: var(--surface-code-header);
+  --color-code-ink: var(--ink-code);
+
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--surface-canvas);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--ink-muted);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.byom-markdown {
+  color: var(--ink-primary);
+  font-size: 0.90625rem;
+  line-height: 1.64;
+  max-width: 740px;
+}
+
+.byom-markdown h1,
+.byom-markdown h2,
+.byom-markdown h3,
+.byom-markdown h4 {
+  color: var(--ink-primary);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin-top: 1.1em;
+  margin-bottom: 0.45em;
+}
+
+.byom-markdown h1 {
+  font-size: 1.2rem;
+}
+
+.byom-markdown h2 {
+  font-size: 1.08rem;
+}
+
+.byom-markdown h3 {
+  font-size: 0.98rem;
+}
+
+.byom-markdown p {
+  margin-bottom: 0.65rem;
+}
+
+.byom-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.byom-markdown ul,
+.byom-markdown ol {
+  margin: 0.5rem 0 0.7rem 1.35rem;
+}
+
+.byom-markdown ul {
+  list-style: disc;
+}
+
+.byom-markdown ol {
+  list-style: decimal;
+}
+
+.byom-markdown li + li {
+  margin-top: 0.2rem;
+}
+
+.byom-markdown blockquote {
+  border-left: 3px solid var(--border-strong);
+  padding-left: 0.85rem;
+  color: var(--ink-secondary);
+  margin: 0.65rem 0;
+}
+
+.byom-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+}
+
+.byom-markdown th,
+.byom-markdown td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+
+.byom-markdown th {
+  background-color: var(--surface-panel);
+  font-weight: 600;
+}
+
+.byom-markdown code {
+  background: var(--surface-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  color: var(--ink-code);
+}
+
+.byom-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.byom-diff-add {
+  background-color: var(--diff-add-bg);
+  color: var(--diff-add-ink);
+}
+
+.byom-diff-del {
+  background-color: var(--diff-del-bg);
+  color: var(--diff-del-ink);
+}
+
+.byom-diff-hunk {
+  background-color: var(--diff-hunk-bg);
+  color: var(--diff-hunk-ink);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

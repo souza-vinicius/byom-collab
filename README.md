@@ -29,153 +29,20 @@ fica ociosa para evitar desperdício de unidades de computação.
 
 ```bash
 uv sync
-uv run byom                                        # abre a interface interativa (TUI) em um terminal real
-uv run byom init                                   # verifica dependências, cria a chave SSH e a config
-uv run byom gpus                                   # catálogo estático de GPUs e perfis compatíveis
-uv run byom models                                 # solicita uma GPU e lista os modelos compatíveis
-uv run byom models --gpu L4                        # lista modelos compatíveis com L4, sem prompt
-uv run byom configure --profile qwen3.8-27b-32k    # seleciona um perfil de modelo
-uv run byom up                                     # aloca a GPU e inicia o endpoint local
-uv run byom setup                                  # configura o chat isolado (`llm`) apontando para o endpoint local
-uv run byom chat                                   # conversa no terminal com o modelo remoto (histórico isolado em logs.db)
-uv run byom chat -m meu-modelo --no-history         # usa outro ID do llm e não salva o histórico
-uv run byom web                                    # abre o frontend web (Open WebUI) em 127.0.0.1:8080
-uv run byom status                                 # mostra sessão, worker, túnel e uso da conta
-uv run byom down                                   # encerra a sessão
-uv run byom uninstall                              # remove apenas o diretório exclusivo do byom
+uv run byom                                    # inicia o servidor em 127.0.0.1:4173 e abre a interface web
+uv run byom --port 4180 --no-browser           # escolhe outra porta sem abrir o navegador
+uv run byom --workspace /caminho/do/projeto    # define o diretório de trabalho inicial do agente
 ```
 
-* `byom` sem subcomandos em um terminal interativo (TTY) abre o menu em PT-BR
-  (use `--no-tui` para forçar a ajuda da CLI ou `--tui` para exigir o menu). Na
-  TUI, a opção **Configurar harness (OpenCode / dsh)** permite escolher o
-  cliente, consultar as instruções passo a passo para configuração manual e,
-  opcionalmente, aplicar a conexão automaticamente (sem alterar arquivos de
-  harness durante o `Iniciar sessão no Colab`). A opção **Conversar com o
-  modelo (llm chat)** (atalho `c`) abre o chat no terminal com a sessão ativa.
-  **Gerar imagem** (atalho `i`) e **Gerar áudio** (atalho `a`) abrem as telas de
-  mídia descritas abaixo.
-* Na TUI, a opção **Selecionar GPU** (atalho `2`) tem um caminho único:
-  **GPU -> modelo**. A tela mostra a GPU, a VRAM e quantos modelos têm receita
-  de execução nela; ao escolher a GPU, a tabela lista os modelos que cabem com a
-  **maior janela de contexto que a VRAM permite**, até o máximo documentado do
-  modelo. GPU menor recebe um contexto menor; GPU maior recebe o contexto
-  máximo. Um painel de confirmação mostra a janela otimizada, a memória estimada
-  e os valores de `gpu`/`gpu_high_mem`. **Nada é gravado em `config.toml` antes da
-  confirmação**: voltar, trocar de GPU ou sair pelo menu não deixa resíduo, e um
-  par GPU + modelo que não cabe é recusado sem escrever nada. Os perfis TOML
-  continuam existindo como receitas internas de runtime, mas não são escolhidos
-  na TUI. Depois de gravar o par, o menu seguinte oferece apenas **Iniciar
-  sessão no Colab** ou **Voltar ao menu principal**; o harness saiu desse fluxo.
-* **Gerar imagem** (atalho `i`) pede prompt, tamanho, passos e guidance, chama
-  `POST /v1/images/generations` pelo proxy e salva o PNG em
-  `byom_home()/images`. Exige uma sessão com runtime `image`.
-* **Gerar áudio** (atalho `a`) pede texto, voz e idioma, chama
-  `POST /v1/audio/speech` e salva o áudio em `byom_home()/audio`. Exige uma
-  sessão com runtime `tts`.
-* Depois de um `up` bem-sucedido, o menu de próximo passo inclui **Gerar
-  imagem** no runtime de imagem e **Gerar áudio** no runtime TTS. Runtimes de
-  chat continuam oferecendo o **Conversar com o modelo**.
-* `byom profiles` lista as receitas internas de runtime; `byom gpus` exibe o
-  catálogo estático de GPUs. Encerre a sessão antes de trocar de modelo.
-* `byom models --gpu L4` lista as variantes que cabem nessa GPU com o contexto
-  otimizado, sem solicitar entrada. Sem `--gpu`, `byom models`
-  imprime a lista numerada de GPUs, solicita um número ou ID (sem diferenciar
-  maiúsculas/minúsculas) e exibe somente as variantes compatíveis. Uma entrada
-  inválida interrompe com os IDs aceitos; nenhuma GPU é escolhida
-  automaticamente.
-* A lista de GPUs é estática e seus valores de VRAM são aproximados, obtidos da
-  fonte do Google Cloud registrada em `src/byom/catalog.py` — não da sua conta
-  do Colab. Selecionar uma GPU em `byom models` apenas filtra a listagem: não
-  consulta a conta, Colab ou Hugging Face, não aloca VM, não baixa modelo e não
-  grava `config.toml`, `state.json` nem qualquer outro arquivo de configuração.
-  Use `byom configure --profile ...` quando quiser persistir uma escolha.
-* `byom gpus` **não** consulta a conta. Escolha a GPU em `config.toml`;
-  `byom up` recusa iniciar se a GPU declarada não comportar a variante
-  selecionada (ele nunca aloca uma GPU diferente).
-* `byom up --force` encerra a sessão anterior antes de criar uma nova (o modelo
-  é carregado do zero).
-* `byom up --verbose` (`-v`) ecoa em tempo real a saída remota do bootstrap e o
-  heartbeat de espera da API; em qualquer modo o `up` transcreve tudo o que
-  imprime para `~/.config/byom/logs/last-up.log`. Ex.: `byom up --verbose`.
+O comando `byom` abre a **interface gráfica única** no navegador com cinco telas em PT-BR:
 
-### Chat no terminal (`byom setup`, `byom chat` e `byom uninstall`)
+1. **Agente:** chat híbrido com histórico persistido em `$BYOM_HOME/app.db`, seletor de cérebro (`Auto` | `Local` | `Colab`), explorador de workspace confinado, blocos de código copiáveis, raciocínio retrátil, prévia inline de imagens/áudios e cartões inline de aprovação humana (HITL) com diff unificado antes de escrever arquivos ou executar comandos no terminal.
+2. **Sessão & Modelos:** fluxo guiado **Tarefa → GPU → Família → Modelo → Detalhes** para escolher perfis de texto, imagem, áudio (TTS) ou multimodal, aplicar o perfil em `config.toml`, iniciar/reiniciar a GPU no Colab com barra de progresso SSE e encerrar a sessão.
+3. **Estúdio de Mídia:** geração e edição de imagens (`/v1/images/generations` e `/v1/images/edits` multipart com verificação de `vision`), síntese de fala (`/v1/audio/speech` com vozes ao vivo ou fallback) e galeria unificada de artefatos.
+4. **Modelo Local (`llama.cpp`):** download verificado por SHA-256 e gerenciamento do `llama-server` local (`Qwen3.5-2B` padrão ou `SmolLM3-3B` opcional, ambos em GGUF `Q4_K_M`, mínimo 2B) com decodificação restrita por JSON Schema para conversar e acionar tools de imagem/áudio/código mesmo com o Colab offline ou dedicado a mídia.
+5. **Ambiente & Integrações:** diagnóstico e preparação local (`ssh`, Colab CLI, chave SSH e `BYOM_HOME/.byom-managed`), configuração em um clique do OpenCode e `dsh` (ou bloco JSON manual para `.jsonc`), snippets `curl` dos endpoints `/v1`, edição do `config.toml` e remoção segura de `BYOM_HOME`.
 
-O `byom` integra o `llm chat` em um diretório exclusivo, sem alterar ou ler a
-configuração global do `llm` no seu sistema:
-
-* **Diretório exclusivo (`BYOM_HOME`)**: por padrão, o `byom` resolve a pasta de
-  acordo com o sistema operacional (`$XDG_CONFIG_HOME/byom` ou `~/.config/byom`
-  no Linux, `~/Library/Application Support/byom` no macOS e `%APPDATA%\byom` no
-  Windows). Você pode sobrescrever esse caminho definindo `BYOM_HOME`.
-* **Configurar e atualizar a URL do túnel (`byom setup`)**: comando idempotente
-  que cria o diretório do `byom`, o arquivo-marcador `.byom-managed`, as
-  preferências (`llm-chat.json`) e o arquivo `extra-openai-models.yaml` (com
-  permissão `0600`). Quando a URL mudar em uma nova sessão ou túnel do Colab,
-  execute novamente apenas alterando `--url` (as demais preferências são
-  preservadas). `--model-id` define o ID local no `llm` (padrão `byom`) e
-  `--api-key` guarda a chave do endpoint em `keys.json` com permissão `0600`.
-
-  ```bash
-  uv run byom setup --url http://127.0.0.1:4000/v1 --model qwen3.8-27b --model-id meu-modelo
-  # Em uma nova sessão/túnel com URL diferente:
-  uv run byom setup --url https://novo-tunel.trycloudflare.com/v1
-  ```
-
-* **Conversar (`byom chat`)**: executa `python -m llm chat` como subprocesso
-  passando `LLM_USER_PATH` apontando para o diretório do `byom` somente no
-  ambiente do subprocesso. O histórico fica salvo em `logs.db` dentro desse
-  diretório. Requer `byom setup` prévio.
-  * `--system` / `-s`: define o system prompt inicial da conversa.
-  * `--no-history` / `--no-log` / `-n`: desliga a gravação em `logs.db` durante a
-    sessão (controlado via arquivo temporário `logs-off` no diretório do `byom`).
-  * `--continue` / `-c`: continua a conversa anterior salva em `logs.db`.
-  * `--model` / `-m`: escolhe o ID configurado no `llm` (padrão: o salvo pelo `setup`).
-
-Pressione **Ctrl+D** para encerrar a conversa. **Ctrl+C** cancela sem traceback e
-sem registrar erro. Defina `NO_COLOR=1` para desativar cores tanto no Rich quanto
-no menu questionary.
-* **Remover dados locais (`byom uninstall`)**: lista o conteúdo do diretório do
-  `byom`, pede confirmação (use `--yes` para pular), valida o arquivo-marcador
-  `.byom-managed` (recusando remover `HOME`, `/`, caminhos vazios ou symlinks),
-  remove apenas o diretório do `byom` sem tocar no `llm` global e imprime o
-  comando para desinstalar o pacote (`pip uninstall byom`).
-
-### Frontend web (`byom web`)
-
-O `byom web` sobe uma instância isolada do [Open WebUI](https://openwebui.com)
-em `http://127.0.0.1:8080`, conectada ao proxy local em
-`http://127.0.0.1:4000/v1`. A interface cobre conversas com histórico, system
-prompt por conversa, upload de arquivos e parâmetros do modelo, sem alterar
-nenhuma configuração global do Open WebUI.
-
-* **Isolamento**: dados em `$BYOM_HOME/webui` (SQLite, uploads e cache) e segredo
-  de sessão em `$BYOM_HOME/webui-secret` com permissão `0600`. O comando cria o
-  marcador `.byom-managed`, então `byom uninstall` remove tudo.
-* **Sem login**: `WEBUI_AUTH=false`, porque a interface escuta apenas em
-  loopback. Para multiusuário, use outro diretório de dados.
-* **Autoconfiguração**: a URL do proxy e a chave são fornecidas como padrões no
-  ambiente (variáveis já exportadas vencem), e `DEFAULT_MODELS` pré-seleciona o
-  modelo ativo (`config.served_model_name`, o mesmo id de `/v1/models`).
-  Variáveis já definidas no ambiente são **preservadas** — por exemplo,
-  `OPENAI_API_BASE_URLS` e `OPENAI_API_KEYS` (ou as versões singulares
-  `OPENAI_API_BASE_URL` e `OPENAI_API_KEY`, propagadas automaticamente quando
-  as plurais não estão exportadas) apontam para outro provedor se você as
-  exportar antes de `byom web`. O comando confirma o vínculo automático
-  (`Vínculo:`), mostra o modelo padrão e a lista de variáveis preservadas. Com
-  `ENABLE_PERSISTENT_CONFIG=false`, um URL salvo antes no `webui.db` não volta
-  a valer na reinicialização — mudanças feitas no painel admin duram apenas até
-  o próximo `byom web`.
-* **Primeira execução**: baixa o Open WebUI 0.13.5 e o Python 3.12 pelo `uv`
-  (o pacote exige `<3.13`). As execuções seguintes reutilizam o cache.
-* **Opções**: `--port` / `-p` muda a porta (padrão 8080); `--no-browser` não abre
-  o navegador. `Ctrl+C` encerra o frontend de forma limpa (código 130) e falhas
-  exibem código de saída e ação corretiva.
-* **Limite de runtime**: o byom serve um perfil por sessão. A lista de modelos
-  do Open WebUI reflete o runtime ativo. Modelos de imagem recusam chat; a
-  geração de imagem do Open WebUI exige um modelo de chat e uma conexão de
-  imagem ao mesmo tempo, combinação que uma sessão única do byom não oferece.
-
-Detalhes em [Open WebUI Frontend](docs/webui.md).
+O estado, conversas e checkpoints ficam isolados em **`BYOM_HOME`** (`$XDG_CONFIG_HOME/byom` ou `~/.config/byom` no Linux, `~/Library/Application Support/byom` no macOS e `%APPDATA%\byom` no Windows). Encerrar o servidor web (`Ctrl+C`) desliga apenas o `llama-server` local, mantendo sessões ativas do Colab intactas até que você clique em **Encerrar sessão**.
 
 ## Catálogos de GPUs e modelos
 
@@ -222,6 +89,7 @@ orçamento de `byom up` para filtrar a listagem; ele não altera a GPU declarada
 | Qwen-Image-2.1 | Qwen (Alibaba Cloud) | image | INT8-ConvRot (12,07 GiB) / GGUF Q4_K (9,22 GiB) | 12,1 / 9,2 GiB | n/a | n/a | L4 / **T4** |
 | Qwen-Image-2.1 Turbo Uncensored | Qwen (Alibaba Cloud) | image | AD-Q4_K / Q8_0 (encoder abliterado + denoiser Turbo, AtomicChat) | 9,47 / 15,81 GiB | n/a | n/a | **T4** / L4 |
 | Qwen-Image-2.1 Omni Uncensored | ChatR Labs | image | GGUF Q4_K_M / Q8_0 (adaptador Omni + componentes Qwen-Image-2.1) | 9,48 / 12,47 GiB | n/a | n/a | **T4** / L4 |
+| FLUX.3 Image Klein | Black Forest Labs | image | AD-Q5_K + encoder Q8_0 / BF16 + encoder BF16 (AtomicChat) | 8,43 / 18,15 GiB | n/a | n/a | **T4** / L4 |
 | Qwen4 35B-A3B | Qwen (Alibaba Cloud) | llama.cpp | Unsloth (`UD-IQ4_XS`/`Q3`/`Q4`/`Q6`) + AtomicChat (`AD-IQ2_XXS`/`AD-IQ3_S`/`AD-IQ4_XS`/`AD-Q4_K_M`/`AD-Q6_K`) + SC117 (`UD-Q3`/`Q4`/`Q6_K_XL`, abliterado) | 10,8–30,2 GiB | 1.048.576 | 32.768 / 65.536 / 524.288 / 1.048.576 | **T4** / **L4** / **A100 40** / **A100 80** |
 | Inkling 2 Mini | Thinking Machines Lab | Strata (engine nativo) | packs SQ-10 / SQ-15 / SQv2-20 | 9,75 / 13,36 / 18,04 GiB | 1.000.000 | 32.768 | T4 / L4 / L4 |
 | Qwen3-TTS | Qwen (Alibaba Cloud) | tts | 0.6B CustomVoice (2,32 GiB) / 1.7B CustomVoice (4,21 GiB) | 2,3 / 4,2 GiB + pipeline | n/a | n/a (fala) | **T4** / **L4** |
@@ -234,11 +102,15 @@ ou do `model` do vLLM, nunca fixada por perfil. É por isso que o mesmo Inkling 
 Mini aparece com pesos Unsloth e com pesos AtomicChat: muda o publicador e a
 receita de quantização, não o modelo. `byom profiles` imprime as duas linhas
 (`Fornecedor:` e, quando divergem, `Pacote:`), `byom models --gpu <ID>` traz as
-duas colunas, e a TUI mostra o fornecedor na própria linha do perfil. Detalhes em
-[Model Provider and Weight Package](docs/provider.md). No
+duas colunas, e a TUI mostra o fornecedor na própria linha do perfil. No
 **Qwen-Image-2.1 Turbo Uncensored**, o pacote é a AtomicChat nos dois perfis (o
 denoiser Turbo e o encoder abliterado vêm dos repositórios dela), embora o modelo
-continue sendo da Qwen (Alibaba Cloud).
+continue sendo da Qwen (Alibaba Cloud). No **FLUX.3 Image Klein**, o fornecedor
+é a Black Forest Labs e o pacote é a AtomicChat (diffusion quantizado, encoder
+Qwen3-VL-4B uncensored e VAE). O FLUX.3 usa 16 passos, CFG 1.0 e `euler`, sem
+lista de sigmas; a edição com imagens de referência ainda não é exposta pelo
+gateway porque os perfis não declaram o papel `vision` (a geração não é
+afetada).
 
 Os perfis AD da AtomicChat usam o **mesmo** binário `b12611` dos perfis
 Unsloth: esses arquivos já estão no layout merged do PR #32694. Ficaram de fora
@@ -253,13 +125,16 @@ e o workflow de build do byom não são mais necessários. O `AD-IQ2_XXS` serve
 arquitetura (0,58 GiB em 32K, e não os 2 GiB do heurístico) — o motivo está em
 `Variant.context_reason`.
 
+Cada perfil que aponta para um repo do Hugging Face fixa um **commit completo**
+(`model_revision`, com `model_revisions` para VAE/encoder/visão) e o `byom up`
+valida os padrões do perfil contra a árvore dessa revisão **antes de alocar a
+GPU**; se o repo mudou, ele lista os arquivos disponíveis e aborta. No
+vLLM/TTS a revisão vira `--revision` no `vllm serve`.
+
 Memória e GPU são conta, não estimativa de página: cada número vem dos bytes
 publicados no Hugging Face (conferidos em 2026-11-24, e em 2026-11-28 para o
 Turbo Uncensored) e o perfil declara a GPU
-onde `required + folga` cabe de verdade. A tabela com `required`, folga e margem
-de cada perfil está em [docs/log.md](docs/log.md#2026-11-24). A conta do Turbo
-Uncensored, com os quatro papéis e a agenda de 8 passos, está em
-[Qwen-Image-2.1 Turbo Uncensored](docs/qwen-image-turbo-uncensored.md).
+onde `required + folga` cabe de verdade.
 
 A redução é dado estruturado, não texto solto: `src/byom/catalog.py` mantém
 `Variant.context_doc`, `Variant.context` e `PROFILE_CONTEXTS`, uma entrada por
@@ -309,8 +184,8 @@ Notas dos perfis: Inkling 2 Mini usa os GGUFs de `Mainline_Support` (a extensão
 `.gguf_file` do repositório é renomeada para `.gguf` no download). O perfil
 recomendado na L4, `inkling-2-mini-q4-gguf`, fixa o build **b13084**: medido na
 L4 real (N=5, mesmos pesos e KV f16) ele decodifica 39,06 t/s em 512 tokens
-contra 24,05 t/s do `b12611` (+62%), com a bateria de qualidade 5/5 (ver
-[Benchmark de decode](docs/benchmark.md)). Os demais perfis Inkling continuam
+contra 24,05 t/s do `b12611` (+62%), com a bateria de qualidade 5/5 (benchmark
+reproduzível em `scripts/bench_decode.py`). Os demais perfis Inkling continuam
 no `b12611`, que não foi remedido neles. Builds mainline anteriores perdem os scales
 NVFP4 por especialista na segunda e terceira passadas em loop e produzem saída
 incorreta. Os perfis `inkling-2-mini-ad-*` usam o **mesmo** `b12611` porque os
@@ -373,9 +248,11 @@ deles cabe em uma única GPU do Colab.
   contêm dados de imagem (`data[].b64_json`), não tokens ou motivos de parada.
   A página da Unsloth documenta padrões de **25 steps e guidance 1** para o
   Qwen-Image-2.1 (conferido em 2026-11-23); o **Turbo Uncensored** usa a agenda
-  própria do checkpoint: **8 passos, CFG 1, euler e 9 sigmas**. Os dois vivem em
-  `ModelEntry.generation_defaults`; o Turbo acrescenta `sample_method` e
-  `custom_sigmas`. O sd-server **não** aceita um campo `guidance` no nível raiz: o
+  própria do checkpoint: **8 passos, CFG 1, euler e 9 sigmas**. O **FLUX.3 Image
+  Klein** usa **16 passos, CFG 1, euler** e a agenda padrão do BFL (time shift
+  6.93), sem lista de sigmas. Todos vivem em `ModelEntry.generation_defaults`;
+  o Turbo acrescenta `sample_method` e `custom_sigmas`. O sd-server
+  **não** aceita um campo `guidance` no nível raiz: o
   gateway mapeia o par para a extensão nativa documentada dentro de `prompt` —
   `<sd_cpp_extra_args>{"sample_params":{"sample_steps":25,"guidance":{"txt_cfg":1.0}}}</sd_cpp_extra_args>`
   no Qwen-Image-2.1 e, no Turbo, o mesmo bloco com `"sample_method":"euler"` e
@@ -433,25 +310,32 @@ Fontes consultadas em 2026-11-28 para o **Turbo Uncensored**: os cards
 `leejet/stable-diffusion.cpp` no commit `0518b34` (preset
 `qwen-image-2.1-turbo`, `custom_sigmas` e `sample_method`).
 
+Fontes consultadas em 2026-12-08 para o **FLUX.3 Image Klein**: os cards
+`AtomicChat/FLUX-3-Image-Klein-GGUF`,
+`AtomicChat/FLUX-3-Image-Klein-TE-Uncensored-GGUF` e
+`black-forest-labs/flux-3-image-klein` no Hugging Face, e
+`docs/models/flux3.md` de `leejet/stable-diffusion.cpp` (componentes, 16
+passos, CFG 1.0, `euler`, time shift 6.93).
+
 ## Uso com agentes de codificação
 
 | Agente | Configuração |
 | :--- | :--- |
-| OpenCode | Automática pela TUI: a tela **Configurar harness** adiciona o provedor e define o modelo padrão |
-| dsh (DeepSeek harness) | Automática pela TUI: a tela **Configurar harness** adiciona o provedor `byom` e define o modelo padrão |
+| **Agente integrado do Byom** | Nativo na aba **Agente** da GUI (`deepagents` no Colab ou `llama.cpp` local) |
+| OpenCode | Automática pela aba **Ambiente & Integrações** (botão **Configurar OpenCode**) |
+| dsh (DeepSeek harness) | Automática pela aba **Ambiente & Integrações** (botão **Configurar dsh**) |
 | Aider | `OPENAI_API_BASE=http://127.0.0.1:4000/v1` e `OPENAI_API_KEY=dummy` |
 | Cline | Provedor compatível com OpenAI usando URL base `http://127.0.0.1:4000/v1` |
 
-**OpenCode:** a tela **Configurar harness (OpenCode / dsh)** da TUI mescla o
+**OpenCode:** a seção **Integrações** na aba **Ambiente & Integrações** mescla o
 provedor, o plugin de descoberta e os aliases 32k/256k na configuração global
 (`$XDG_CONFIG_HOME/opencode` ou `~/.config/opencode`), preservando o restante.
 A variável `OPENCODE_CONFIG` aponta para outro caminho, e é preciso reiniciar o
 OpenCode após as alterações. Arquivos JSONC (com comentários ou vírgulas finais)
-não são reescritos: a tela exibe o bloco para inserção manual. O `byom up` não
-toca em nenhum arquivo de agente, então um `opencode.jsonc` nunca derruba a
-etapa `[2/5]`.
+não são reescritos: a interface exibe o bloco JSON para inserção manual. O início
+da sessão no Colab não toca em nenhum arquivo de agente.
 
-**dsh:** a tela **Configurar harness** adiciona `providers.byom` à entrada
+**dsh:** o botão **Configurar dsh** adiciona `providers.byom` à entrada
 `llm-pi-ai` de `~/.dsh/profiles/desktop/cordis.patch.yml` (criando o arquivo se
 não existir) (compatível com OpenAI, `baseURL` apontando para o proxy
 local, o modelo com o `contextWindow` do perfil ativo e `apiKeyEnv: BYOM_API_KEY`
@@ -556,9 +440,9 @@ informa o encerramento da sessão alocada.
 | `Colab CLI could not list sessions` | CLI do Colab não autenticada, rede indisponível ou erro próprio da CLI | Leia `Last CLI output`; para login, rode `colab sessions`; para outros erros, corrija a CLI e rode `byom init` |
 | `colab new` falha com `Service Unavailable` em `/tun/m/assign` | Indisponibilidade temporária do serviço de alocação do Colab ou falta de capacidade da GPU; a CLI já repete 502/503/504 por cerca de três minutos | Não é falta de unidades de computação. Tente novamente em alguns minutos ou escolha outra GPU |
 | `Allocation refused (precondition failed)` | Limite de sessões ativas ou limite temporário de uso no Colab (HTTP 412) | Encerre outras sessões no Colab ou aguarde alguns minutos antes de rodar `byom up` |
-| `Backend rejected accelerator` | Conta sem cota ou elegibilidade para a GPU solicitada (HTTP 400) | Escolha outra GPU em `config.toml` ou pela TUI (`Selecionar GPU`) e tente novamente |
+| `Backend rejected accelerator` | Conta sem cota ou elegibilidade para a GPU solicitada (HTTP 400) | Escolha outra GPU em `config.toml` ou pela aba **Sessão & Modelos** e tente novamente |
 | `a porta 4000 do proxy já está em uso` / `a porta 4001 do túnel já está em uso` | Outro processo ocupa uma porta local necessária | Encerre esse processo ou rode `byom down` antes de alocar a GPU |
-| `Worker did not become ready within ... (last state: ...)` | Modelo não carregou, túnel caiu ou cota acabou | Use o último estado como pista, rode `byom status` e leia os logs da VM (ver `docs/troubleshooting.md`) |
+| `Worker did not become ready within ... (last state: ...)` | Modelo não carregou, túnel caiu ou cota acabou | Use o último estado como pista, rode `byom status` e leia os logs da VM |
 | `Harness config restored` | O `down` devolveu o modelo padrão ao OpenCode/dsh a partir do registro de harness | Nenhuma ação: o cliente volta a apontar para o modelo anterior |
 | `Unknown: could not confirm deallocation` | O Colab não confirmou o fim da VM | Confira no painel do Colab e rode `byom down` novamente; o estado local foi mantido |
 
@@ -586,15 +470,15 @@ onde `<endpoint>` é o segundo campo na saída de `colab sessions`.
 Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
 
 * **Valores documentados são dados do catálogo.** `reasoning_effort`,
-  `thinking_policy` do Gemma 4, `generation_defaults` do Qwen-Image, do Turbo e do Omni
-  (`steps`, `guidance` e, quando o checkpoint exige, `sample_method` e
-  `custom_sigmas`) e ambos os
+  `thinking_policy` do Gemma 4, `generation_defaults` do Qwen-Image, do Turbo,
+  do Omni e do FLUX.3 (`steps`, `guidance` e, quando o checkpoint exige,
+  `sample_method` e `custom_sigmas`) e ambos os
   números de contexto ficam em `src/byom/catalog.py`; os perfis os herdam e o
   gateway os recebe em `session.json`. Fontes e datas de cada valor estão
   registradas no catálogo e nas tabelas acima. Nenhum perfil repete `medium`,
-  `25`, `8` ou um máximo de contexto documentado.
+  `25`, `16`, `8` ou um máximo de contexto documentado.
 * **O contexto não é reduzido silenciosamente.** `PROFILE_CONTEXTS` lista todos
-  os 39 perfis com contexto doc, contexto servido, GPU e motivo. `byom models`
+  os 45 perfis com contexto doc, contexto servido, GPU e motivo. `byom models`
   imprime ambos; `check_fit` continua usando o valor servido de `config.toml`.
   Elevar um perfil ao máximo documentado sem uma GPU maior está explicitamente
   fora de escopo.
@@ -674,11 +558,13 @@ Registrado em 2026-11-23 sobre o clone local no commit `cba79b8`.
 
 ```bash
 uv run pytest
-uv run ruff check . && uv run ruff format --check .
+uv run ruff check src tests
+npm --prefix frontend --registry https://registry.npmjs.org/ run typecheck
+npm --prefix frontend --registry https://registry.npmjs.org/ run test
+npm --prefix frontend --registry https://registry.npmjs.org/ run build
 ```
 
-Os testes não acessam o Colab: utilizam um servidor vLLM simulado e um stub da
-Colab CLI.
+Os testes de backend não acessam o Colab: utilizam um servidor simulado e um stub da Colab CLI.
 
 Para validar contra o Colab real (o script cria e encerra suas próprias sessões;
 use `--keep` para mantê-las para inspeção):
@@ -695,11 +581,16 @@ computação. Use `--enforce-eager` se faltar memória.
 
 ```text
 src/byom/
-  cli.py                  init, profiles, gpus, models, configure, up, status, down, setup, chat, web, uninstall
-  llm_chat.py             setup idempotente, execução isolada de `llm chat` e uninstall seguro
-  webui.py                frontend Open WebUI isolado (`byom web`)
-  tui.py                  interface interativa (TUI) com Rich e questionary
-  mensagens.py            textos, traduções, glossário e formatadores PT-BR da TUI
+  cli.py                  lançador mínimo (`byom [--port] [--no-browser] [--workspace]` e `_daemon`)
+  server.py               servidor HTTP/SSE único (FastAPI + loopback security + static UI)
+  session.py              camada de serviço para init, catálogo, sessão Colab e uninstall seguro
+  media.py                geração/edição de imagem e síntese de áudio TTS via proxy local
+  local_llm.py            runtime local `llama.cpp` (`llama-server`, SHA-256, JSON Schema)
+  store.py                persistência SQLite (`BYOM_HOME/app.db`) de conversas, mensagens e artefatos
+  workspace.py            confinamento estrito de caminhos e unified diffs no workspace
+  agent/                  roteador híbrido (`deep_colab` / `lean_local`), tools, gramática e HITL
+  preflight.py            valida nomes de pesos no HF antes de alocar a GPU
+  tasks.py                filtros de tarefa (texto, imagem, áudio, multimodal)
   catalog.py              catálogo validado de GPUs/modelos e checagem de compatibilidade
   profiles/               perfis de runtime (vLLM, GGUF, imagem, TTS) e aliases do OpenCode
   opencode.py             mescla a configuração do OpenCode
@@ -708,10 +599,13 @@ src/byom/
   tunnel.py, remote.py    conexão mestre SSH, túnel e comandos na VM
   daemon.py, proxy.py     processo de proxy local e supervisão do túnel
   watchdog_supervisor.py  mantém ativa a célula de watchdog no Colab
+  ui_dist/                bundle de produção compilado de `frontend/`
+frontend/                 SPA React + TypeScript + Vite + Tailwind CSS (5 telas)
 worker/                   arquivos enviados para a VM
   bootstrap.sh            instala dependências e inicia vLLM e gateway no tmux
   build_vllm_command.py   monta os argumentos do vLLM a partir do perfil ativo
   gateway.py              proxy de inferência, rastreamento de atividade e coordenação de desligamento
   watchdog.py             heartbeat e unassign()
 scripts/spike.py          validação manual contra o Colab real
+scripts/melhorar_fotos.sh edição e hires fix em lote via /v1/images/edits
 ```

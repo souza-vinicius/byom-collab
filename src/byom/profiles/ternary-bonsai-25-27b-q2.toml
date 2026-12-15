@@ -28,6 +28,7 @@ binary_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12611/lla
 binary_sha256 = "7f45fec1288a3332d78c48f77ef1a8a08008e0681ff95eae2285432b90dc956d"
 binary_dir = "llama.cpp"
 model_repo = "prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
+model_revision = "28a7093cc25bc151cc2b284c5570f12ce343fdcf"
 model_patterns = ["Ternary-Bonsai-2.5-27B-Q2_0.gguf", "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"]
 main_pattern = "Ternary-Bonsai-2.5-27B-Q2_0.gguf"
 mmproj_pattern = "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"

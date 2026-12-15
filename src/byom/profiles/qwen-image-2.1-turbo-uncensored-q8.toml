@@ -28,6 +28,13 @@ binary_sha256 = "5129f05af93cac94f6e6182007ff9b18284fbea71f930f4b93360bc5a35d50a
 binary_dir = "sdcpp"
 model_patterns = ["AtomicChat/Qwen-Image-2.1-Turbo-GGUF::Qwen-Image-2.1-Turbo-Q8_0.gguf", "Comfy-Org/Qwen-Image-2.1::vae/qwen_image_2.1_vae_bf16.safetensors", "AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF::Qwen-Image-2.1-Turbo-Uncensored-Q8_0.gguf", "AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF::mmproj-Qwen-Image-2.1-Turbo-Uncensored-F16.gguf"]
 
+model_revision = "cbcb9ff83b17e1eeef693479a8d34cea355a0ee4"
+
+# Revisões fixadas dos repos auxiliares.
+[worker.model_revisions]
+"AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF" = "881a778e306c44920e42536def3e52c3a3ecc7cd"
+"Comfy-Org/Qwen-Image-2.1" = "aacf31a6d48e707f352ecba714cee0680da3479b"
+
 [worker.image_roles]
 diffusion = "AtomicChat/Qwen-Image-2.1-Turbo-GGUF::Qwen-Image-2.1-Turbo-Q8_0.gguf"
 vae = "Comfy-Org/Qwen-Image-2.1::vae/qwen_image_2.1_vae_bf16.safetensors"

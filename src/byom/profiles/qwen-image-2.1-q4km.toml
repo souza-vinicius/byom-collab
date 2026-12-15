@@ -32,6 +32,13 @@ model_patterns = ["leejet/Qwen-Image-2.1-GGUF::qwen_image_2.1-Q4_K.gguf", "Comfy
 # https://github.com/leejet/stable-diffusion.cpp/blob/532d2c1/docs/models/qwen_image_2.1.md
 # (consultado em 2026-11-24): --diffusion-model, --vae, --llm.
 # O repo publica `qwen_image_2.1-Q4_K.gguf` (4,20 GB); NÃO existe Q4_K_M.
+model_revision = "0bca76da6edd8a18211e9717454615c1bbaaf6ed"
+
+# Revisões fixadas dos repos auxiliares.
+[worker.model_revisions]
+"Comfy-Org/Qwen-Image-2.1" = "aacf31a6d48e707f352ecba714cee0680da3479b"
+"Qwen/Qwen3-VL-8B-Instruct-GGUF" = "f982a07559d4a2f6c8744d840bf6fccab30eea96"
+
 [worker.image_roles]
 diffusion = "leejet/Qwen-Image-2.1-GGUF::qwen_image_2.1-Q4_K.gguf"
 vae = "Comfy-Org/Qwen-Image-2.1::vae/qwen_image_2.1_vae_bf16.safetensors"

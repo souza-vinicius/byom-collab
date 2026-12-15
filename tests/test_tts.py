@@ -56,13 +56,13 @@ def test_payload_do_worker_leva_os_dois_specs_do_tts(tmp_path):
     import json
     import tarfile
 
-    from byom import cli
+    from byom import session
 
     cfg = config.Config()
     config.apply_profile(cfg, "qwen3-tts-0.6b-customvoice")
     state = config.State(session="s", endpoint="", nonce="n", created_at="now")
     tar_path = tmp_path / "worker.tar.gz"
-    cli._build_worker_tar(cfg, state, tar_path)
+    session.build_worker_tar(cfg, state, tar_path)
 
     with tarfile.open(tar_path, "r:gz") as archive:
         payload = json.load(archive.extractfile("session.json"))
@@ -73,25 +73,12 @@ def test_payload_do_worker_leva_os_dois_specs_do_tts(tmp_path):
     assert payload["worker"]["deploy_config"] == "qwen3_tts.yaml"
 
 
-def test_tui_aplica_tts_com_contexto_sentinela():
-    from byom import tui
+def test_aplica_tts_com_contexto_sentinela():
+    from byom import session
 
-    item = next(
-        p
-        for p in tui.listar_perfis_estruturados(tui.ler_estado_local())
-        if p.profile.id == "qwen3-tts-0.6b-customvoice"
-    )
-    rec = tui.criar_console(width=100, height=30, record=True)
+    res = session.configure_profile("qwen3-tts-0.6b-customvoice")
 
-    ok, _ = tui._aplicar_perfil_interativo(
-        rec,
-        item,
-        pedir_confirmacao=False,
-        gpu_id="T4",
-        max_model_len=item.contexto_servido,
-    )
-
-    assert ok is True
+    assert res.profile.id == "qwen3-tts-0.6b-customvoice"
     cfg = config.load_config()
     assert (cfg.runtime, cfg.gpu, cfg.max_model_len) == ("tts", "T4", 1)
     assert config.check_compatibility(cfg).fits
@@ -106,7 +93,11 @@ def test_build_tts_args_monta_o_serve_do_vllm_omni(build_module, tmp_path):
         "model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
         "vllm_port": 8000,
         "served_model_name": "qwen3-tts-0.6b",
-        "worker": {"deploy_config": "qwen3_tts.yaml", "trust_remote_code": True},
+        "worker": {
+            "deploy_config": "qwen3_tts.yaml",
+            "trust_remote_code": True,
+            "model_revision": "85e237c12c027371202489a0ec509ded67b5e4b5",
+        },
     }
 
     assert build_module.build_command(cfg) == [
@@ -122,6 +113,8 @@ def test_build_tts_args_monta_o_serve_do_vllm_omni(build_module, tmp_path):
         "8000",
         "--served-model-name",
         "qwen3-tts-0.6b",
+        "--revision",
+        "85e237c12c027371202489a0ec509ded67b5e4b5",
         "--trust-remote-code",
     ]
 

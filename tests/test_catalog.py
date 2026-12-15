@@ -119,7 +119,7 @@ def test_perfil_llama_cpp_conta_o_kv_que_o_argv_usa():
     """llama-cpp cobra f16 e o argv não emite flag de KV: os dois batem."""
     import importlib.util
 
-    from byom import cli
+    from byom import session
 
     fit = catalog.check_fit("qwen3.8-27b-gguf", "q4", "L4", 32768)
     variante = catalog.variant_by_id("qwen3.8-27b-gguf", "q4")
@@ -128,7 +128,7 @@ def test_perfil_llama_cpp_conta_o_kv_que_o_argv_usa():
     )
 
     spec = importlib.util.spec_from_file_location(
-        "byom_build_command_kv", cli._worker_dir() / "build_vllm_command.py"
+        "byom_build_command_kv", session.worker_dir() / "build_vllm_command.py"
     )
     assert spec is not None and spec.loader is not None
     modulo = importlib.util.module_from_spec(spec)
@@ -272,6 +272,7 @@ def test_padroes_de_imagem_e_equivalencia_documentada():
         "qwen-image-2.1",
         "qwen-image-2.1-turbo-uncensored",
         "qwen-image-2.1-omni-uncensored",
+        "flux-3-image-klein",
     }
     for model in catalog.MODELS:
         if model.id not in com_padroes:
@@ -366,6 +367,55 @@ def test_modelo_omni_uncensored_tem_dois_pipelines_completos():
     assert "Qwen RESEARCH" in notas_modelo and "não comercial" in notas_modelo
 
 
+def test_modelo_flux3_klein_tem_dois_pipelines_completos():
+    model = catalog.model_by_id("flux-3-image-klein")
+    assert model.name == "FLUX.3 Image Klein"
+    assert model.runtime == "image"
+    assert model.provider == "Black Forest Labs"
+    assert model.source == (
+        "https://huggingface.co/AtomicChat/FLUX-3-Image-Klein-GGUF "
+        "(card e árvore de arquivos consultados em 2026-12-08)"
+    )
+    variants = {variant.id: variant for variant in model.variants}
+    assert set(variants) == {"q5k", "bf16"}
+    assert variants["q5k"].memory_gib == 8.43
+    assert variants["bf16"].memory_gib == 18.15
+    assert variants["q5k"].min_gpu == "T4"
+    assert variants["bf16"].min_gpu == "L4"
+    assert variants["q5k"].vision_gib == 0
+    assert variants["bf16"].vision_gib == 0
+    assert variants["q5k"].context == 0
+    assert variants["bf16"].context == 0
+    assert catalog.profile_context("flux-3-image-klein-q5k").context_served == 1
+    assert catalog.profile_context("flux-3-image-klein-bf16").context_served == 1
+
+    assert model.generation_defaults == {
+        "steps": 16,
+        "guidance": 1.0,
+        "sample_method": "euler",
+    }
+    for url in (
+        "docs/models/flux3.md",
+        "master-982-0518b34",
+        "sd_cpp_extra_args",
+    ):
+        assert url in model.generation_source
+
+    notas_q5k = " ".join(variants["q5k"].notes)
+    assert "4.436.515.808" in notas_q5k and "4.280.406.288" in notas_q5k
+    notas_bf16 = " ".join(variants["bf16"].notes)
+    assert "11.097.398.240" in notas_bf16 and "8.051.286.688" in notas_bf16
+    notas_modelo = " ".join(model.notes)
+    assert "FLUX Kommunity" in notas_modelo and "não comercial" in notas_modelo
+    assert "upsampler" in notas_modelo
+
+    q5k = catalog.check_fit("flux-3-image-klein", "q5k", "T4", 1)
+    bf16 = catalog.check_fit("flux-3-image-klein", "bf16", "L4", 1)
+    assert q5k.fits and q5k.required_gib == 10.43
+    assert bf16.fits and bf16.required_gib == 20.15
+    assert not catalog.check_fit("flux-3-image-klein", "bf16", "T4", 1).fits
+
+
 def test_contexto_documentado_servido_e_motivo():
     doc = {
         ("inkling-2-mini", "q4"): 1_000_000,
@@ -411,7 +461,7 @@ def test_contexto_documentado_servido_e_motivo():
     assert served["qwen-image-2.1-omni-uncensored-q4km"] == 1
     assert served["qwen-image-2.1-omni-uncensored-q8"] == 1
     assert all(item.reason for item in catalog.PROFILE_CONTEXTS)
-    assert len(served) == 43
+    assert len(served) == 45
 
 
 def test_qwen4_kv_e_orcamento():
